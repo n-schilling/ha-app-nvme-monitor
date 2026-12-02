@@ -2,7 +2,7 @@
 
 Reads the SMART log of the host's NVMe drives (`/dev/nvme0` to `/dev/nvme3`) and shows it on a web page: health, wear, temperatures, thermal throttling, data written and how they changed. Home Assistant gets one **Drive problem** sensor per drive through MQTT discovery, for automations and notifications. Nothing is written to the drives or the host.
 
-Requires Home Assistant 2026.11 or later.
+Requires Home Assistant 2026.12 or later.
 
 ## Requirements
 

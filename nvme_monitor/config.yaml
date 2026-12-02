@@ -1,10 +1,10 @@
 name: NVMe Monitor
-version: "3.5.0"
+version: "3.6.0"
 slug: nvme_monitor
 image: ghcr.io/n-schilling/{arch}-nvme-monitor
 description: Health, wear and temperatures of the host's NVMe drives on a web page, with a Drive problem sensor via MQTT discovery
 url: https://github.com/n-schilling/ha-app-nvme-monitor
-homeassistant: 2026.11.0
+homeassistant: 2026.12.0
 arch:
   - aarch64
   - amd64

@@ -149,7 +149,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             return self.answer(200, {"Content-Type": "image/svg+xml"}, ICON)
         if not self.path.startswith(PREFIX):
             return self.answer(404, {"Content-Type": "text/plain"}, b"not found")
-        headers = {"X-Ingress-Path": PREFIX.rstrip("/")}
+        headers = {"X-Forwarded-Prefix": PREFIX.rstrip("/")}
         for name in ("Accept-Language", "Cookie"):
             if self.headers.get(name):
                 headers[name] = self.headers[name]

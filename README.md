@@ -7,7 +7,7 @@
 
 A Home Assistant app that reads the SMART log of the host's NVMe drives and shows their health, wear, temperatures, thermal throttling and history on a web page in Home Assistant. For automations it publishes one **Drive problem** sensor per drive through MQTT discovery, which turns on when a drive needs attention and names the reasons. It only reads: nothing is written to the drives or the host. Crashes of host programs are covered by the [Crash Guard](https://github.com/n-schilling/ha-app-crash-guard) app.
 
-Requires Home Assistant 2026.11 or later.
+Requires Home Assistant 2026.12 or later.
 
 ## Screenshots
 
