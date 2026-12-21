@@ -343,6 +343,17 @@ read_smart() {
 # Readable for the web page, which runs as its own user
 ( umask 022; mkdir -p "${STATUS_DIR}" )
 umask 022
+# The broker may still be starting (after a reboot, or just installed): wait
+# for it before the discovery, which would otherwise fail and end the service
+until PUB_ERROR=$(mosquitto_pub -t "${NODE}/ping" -n 2>&1); do
+    if [[ -z "${BROKER_WAIT:-}" ]]; then
+        bashio::log.warning "MQTT broker not reachable (${PUB_ERROR:-no answer}), waiting for it"
+        BROKER_WAIT=1
+    fi
+    # In the background, so a stop ends it at once
+    sleep 5 & wait $!
+done
+[[ -n "${BROKER_WAIT:-}" ]] && bashio::log.info 'MQTT broker answers'
 hold_availability &
 HOLDER=$!
 trap stop EXIT TERM INT

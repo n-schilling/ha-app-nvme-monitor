@@ -261,6 +261,15 @@ expect 'back in the log' "$(grep -c 'MQTT broker answers again' "${WORK}/log")" 
 expect 'states published again' "$(last nvme_monitor/health_problem)|$(grep -c '^nvme_monitor/availability	online$' "${PUBLISHED}")" 'OFF|1'
 rm -f "${PUBLISHED}.calls"
 
+echo '# Broker still starting'
+rm -f "${PUBLISHED}.start"
+START_FAIL=3 run_monitor /tests/fixtures/smart-log.json
+expect 'one warning while waiting' "$(grep -c 'MQTT broker not reachable (Error: Connection refused), waiting for it' "${WORK}/log")" 1
+expect 'answers logged' "$(grep -cE 'MQTT broker answers([^ ]|$)' "${WORK}/log")" 1
+expect 'discovery sent once it answers' "$(last homeassistant/device/nvme_monitor/config | jq -c '.components | keys')" '["health_problem"]'
+expect 'states published' "$(last nvme_monitor/health_problem)" OFF
+rm -f "${PUBLISHED}.start"
+
 if (( FAILED )); then
     echo '--- service log:'
     cat "${WORK}/log"

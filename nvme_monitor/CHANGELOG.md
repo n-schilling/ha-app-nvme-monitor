@@ -8,6 +8,10 @@ All notable changes to this app are documented here. The format follows [Keep a 
 
 - Built on `home-assistant/base-debian:trixie-2026.11.1` (bashio 0.20.0)
 
+### Fixed
+
+- When the MQTT broker was not yet reachable at the start (after a reboot, or while it was still starting), the monitor stopped at once and was restarted every second; it now waits for the broker with one warning and then sends the discovery
+
 ## [3.6.0] - 2026-12-02
 
 ### Changed
