@@ -21,6 +21,15 @@ done
 printf 'Basic NVMe 1TB\n' > "${NVME_SYSFS}/nvme1/model"
 touch /dev/nvme0 /dev/nvme1
 
+# The shared MQTT stubs, behind wrappers that record every command line: the
+# password must not be on one
+mkdir -p "${WORK}/bin"
+for c in mosquitto_pub mosquitto_sub; do
+    printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "${PUBLISHED}.args"\nexec /tests/stubs/%s "$@"\n' "${c}" > "${WORK}/bin/${c}"
+    chmod +x "${WORK}/bin/${c}"
+done
+export PATH="${WORK}/bin:${PATH}"
+
 # Runs the service for two readings, or three with $2. Between the readings
 # the SMART log switches to $1 and then $2, so each one sees a change. With
 # NVME1_SECOND the log of nvme1 (NVME1_LOG) switches to it after the first.
@@ -93,7 +102,8 @@ expect 'in the configuration files of the clients, for root only' \
 expect 'host, port, user and password' "$(tr '\n' '|' < "${NVME_MQTT_CONFIG}/mosquitto_sub")" \
     '-h core-mosquitto|-p 1883|-u addons|-P secret|'
 expect 'pub and sub read the same' "$(cmp -s "${NVME_MQTT_CONFIG}/mosquitto_pub" "${NVME_MQTT_CONFIG}/mosquitto_sub" && echo same)" same
-expect 'no password on a command line' "$(cat "${PUBLISHED}.args" "${PUBLISHED}.sub" | grep -c -- 'secret\|-P ')" 0
+expect 'every command line recorded' "$(grep -c -- '--will-topic' "${PUBLISHED}.args")" 1
+expect 'no password on a command line' "$(grep -c -- 'secret\|-P ' "${PUBLISHED}.args")" 0
 expect 'no drive problem' "$(last nvme_monitor/health_problem)|$(last nvme_monitor/health_problem/attr)" 'OFF|{"reasons":[]}'
 expect 'no other state published' \
     "$(awk -F '\t' '$1 ~ /^nvme_monitor(_nvme[0-9])?\// && $1 !~ /health_problem|availability/ && $2 != ""' "${PUBLISHED}" | wc -l | tr -d ' ')" 0
@@ -174,15 +184,15 @@ expect 'old topics cleared' "$(last homeassistant/sensor/nvme_monitor/temp_compo
 
 echo '# Broker away while the old topics are read'
 # The read fails, the device message would go through: the hand-over waits
-# for the next round instead of being skipped for good
+# for the next try instead of being skipped for good
 printf '%s\t%s\n' homeassistant/sensor/nvme_monitor/temp_composite/config '{"unique_id":"nvme_monitor_temp_composite"}' \
     > "${RETAINED}"
 rm -f "${PUBLISHED}.scalls"
 SUB_FAIL=1 run_monitor /tests/fixtures/smart-log.json
-expect 'old topic migrated with the next round' "$(grep -c '{"migrate_discovery":true}' "${PUBLISHED}")" 1
+expect 'old topic migrated with the next try' "$(grep -c '{"migrate_discovery":true}' "${PUBLISHED}")" 1
 expect 'hand-over logged' "$(grep -c '1 entities of nvme_monitor moved to device discovery' "${WORK}/log")" 1
 expect 'device announced once, after the read' "$(grep -c '^homeassistant/device/nvme_monitor/config	' "${PUBLISHED}")" 1
-expect 'one warning for the failed discovery' "$(grep -c 'MQTT discovery not sent, trying again every interval' "${WORK}/log")" 1
+expect 'one warning while waiting' "$(grep -c 'MQTT broker not reachable, waiting for it' "${WORK}/log")" 1
 expect 'no raw errors from the read' "$(grep -c '^Error: ' "${WORK}/log")" 0
 rm -f "${PUBLISHED}.scalls"
 : > "${RETAINED}"
@@ -279,13 +289,13 @@ expect 'discovery sent again after the broker was away' \
 rm -f "${PUBLISHED}.calls"
 
 echo '# Broker still starting'
-rm -f "${PUBLISHED}.start"
-START_FAIL=3 run_monitor /tests/fixtures/smart-log.json
-expect 'one warning while waiting' "$(grep -c 'MQTT broker not reachable (Error: Connection refused), waiting for it' "${WORK}/log")" 1
+rm -f "${PUBLISHED}.scalls"
+SUB_FAIL=3 run_monitor /tests/fixtures/smart-log.json
+expect 'one warning while waiting' "$(grep -c 'MQTT broker not reachable, waiting for it' "${WORK}/log")" 1
 expect 'answers logged' "$(grep -cE 'MQTT broker answers([^ ]|$)' "${WORK}/log")" 1
 expect 'discovery sent once it answers' "$(last homeassistant/device/nvme_monitor/config | jq -c '.components | keys')" '["health_problem"]'
 expect 'states published' "$(last nvme_monitor/health_problem)" OFF
-rm -f "${PUBLISHED}.start"
+rm -f "${PUBLISHED}.scalls"
 
 if (( FAILED )); then
     echo '--- service log:'

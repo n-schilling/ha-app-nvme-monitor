@@ -349,10 +349,10 @@ read_smart() {
 ( umask 022; mkdir -p "${STATUS_DIR}" )
 umask 022
 # The broker may still be starting (after a reboot, or just installed): wait
-# for it before the discovery, which would otherwise fail and end the service
-until PUB_ERROR=$(mosquitto_pub -t "${NODE}/ping" -n 2>&1); do
+# until it takes the discovery
+until publish_discovery; do
     if [[ -z "${BROKER_WAIT:-}" ]]; then
-        bashio::log.warning "MQTT broker not reachable (${PUB_ERROR:-no answer}), waiting for it"
+        bashio::log.warning 'MQTT broker not reachable, waiting for it'
         BROKER_WAIT=1
     fi
     # In the background, so a stop ends it at once
@@ -371,10 +371,9 @@ bashio::log.info "Interval ${INTERVAL}s"
 
 # Warnings once per outage, not on every interval
 BROKER_AWAY=0
-# The discovery is sent with the first round and again after the broker was
-# away (it may have lost its retained messages), each round until it works
-DISCOVERED=0
-DISCOVERY_FAILED=0
+# The discovery is sent again after the broker was away (it may have lost
+# its retained messages), each round until it works
+DISCOVERED=1
 while true; do
     STATES=()
     for d in "${DRIVES[@]}"; do
@@ -390,14 +389,8 @@ while true; do
             write_status "${d}" ''
         fi
     done
-    if (( ! DISCOVERED )); then
-        if publish_discovery; then
-            DISCOVERED=1
-            DISCOVERY_FAILED=0
-        elif (( ! DISCOVERY_FAILED && ! BROKER_AWAY )); then
-            bashio::log.warning 'MQTT discovery not sent, trying again every interval'
-            DISCOVERY_FAILED=1
-        fi
+    if (( ! DISCOVERED )) && publish_discovery; then
+        DISCOVERED=1
     fi
     # Again on every round, in case the broker lost its retained messages
     STATES+=("${AVAIL}" online)
