@@ -1,7 +1,7 @@
 configuration:
   interval:
     name: Interval
-    description: Seconds between two readings of the NVMe SMART log.
+    description: Seconds between two readings of the NVMe SMART log (30 to 3600).
   discovery_prefix:
     name: MQTT discovery prefix
     description: Prefix Home Assistant listens on for MQTT discovery.

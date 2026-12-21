@@ -7,11 +7,12 @@ All notable changes to this app are documented here. The format follows [Keep a 
 ### Changed
 
 - Built on `home-assistant/base-debian:trixie-2026.11.1` (bashio 0.20.0)
+- The interval option names its range in the app's settings (30 to 3600 seconds)
 
 ### Fixed
 
-- When the MQTT broker was not yet reachable at the start (after a reboot, or while it was still starting), the monitor stopped at once and was restarted every second; it now waits for the broker with one warning and then sends the discovery
-- When the MQTT broker could not be read during the discovery while the device message still went through, the hand-over of sensors from versions before 2.1.0 and the removal of sensors that are gone were skipped for good; the device is now announced only after a successful read, and the next round tries again. After the broker was away, the discovery is sent again
+- When the MQTT broker was not yet reachable at the start (after a reboot, or while it was still starting), the monitor stopped at once and was restarted every second; it now waits until the broker takes the discovery, with one warning, trying again every 5 seconds
+- When the MQTT broker could not be read during the discovery while the device message still went through, the hand-over of sensors from versions before 2.1.0 and the removal of sensors that are gone were skipped for good; the device is now announced only after a successful read, and the app tries again. After the broker was away, the discovery is sent again with the next round
 
 ## [3.6.0] - 2026-12-02
 

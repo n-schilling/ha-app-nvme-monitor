@@ -1,7 +1,7 @@
 configuration:
   interval:
     name: Intervall
-    description: Sekunden zwischen zwei Abfragen des NVMe-SMART-Logs.
+    description: Sekunden zwischen zwei Abfragen des NVMe-SMART-Logs (30 bis 3600).
   discovery_prefix:
     name: MQTT-Discovery-Präfix
     description: Präfix, auf dem Home Assistant MQTT-Discovery empfängt.

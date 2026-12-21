@@ -1,6 +1,7 @@
 #!/bin/bash
 # Runs locally what the CI workflow runs, so a push only confirms what already
-# passed here: the changelog check, shellcheck, ruff, the coverage of the
+# passed here: the changelog check, the links of the documents, shellcheck,
+# ruff, the coverage of the
 # web page's Python code, the
 # image build with its tests (monitor, image, web page), the test against
 # a real MQTT broker and the Page check (scripts/screenshots.py through a

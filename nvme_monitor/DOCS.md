@@ -29,12 +29,14 @@ For every drive it shows:
 | Health | Wear, available spare and its threshold, media errors, error log entries, unsafe shutdowns, the critical warning by name |
 | Temperatures | Composite temperature, every temperature sensor the drive has, its warning, critical and throttling thresholds, time above the warning and critical temperature |
 | Thermal throttling | Whether the drive throttles from heat now, or only its counters grow (see [Known limitations](#known-limitations)), the counters and times of both stages |
-| History | Lowest and highest temperature per hour for 30 days, data written per day for 90 days, and the days on which media errors, error log entries, unsafe shutdowns or wear grew |
-| Error log | The entries of the drive's error log, only when it has some |
+| History | Lowest and highest temperature per hour for 30 days, data written per day for 90 days, and the last 20 days on which media errors, error log entries, unsafe shutdowns or wear grew |
+| Error log | The newest entries of the drive's error log (up to 16), only when it has some |
 
 The drive keeps its counters itself, but no history. The page keeps one in the app's data, for 30 days by the hour and a year by the day, beginning with the first reading. When the app or the host was off for some days, the data written over that time is spread evenly over those days and drawn as lighter bars, and a counter that grew in that time is listed with the whole period.
 
 When a drive cannot be read, the page says since when and keeps showing what the last reading found, error log included. When no reading arrives at all for three intervals, it says that the monitor does not run.
+
+At the start the app announces the sensors through MQTT discovery; while the broker cannot be reached yet (after a reboot, for example), it waits and tries again every 5 seconds before it reads the drives. When the broker was away while the app runs, it announces them again once the broker answers.
 
 How a reading flows:
 
@@ -88,7 +90,7 @@ Notify when a drive needs attention, with the reasons:
 ```yaml
 triggers:
   - trigger: state
-    entity_id: binary_sensor.host_nvme_drive_problem
+    entity_id: binary_sensor.nvme_monitor_health_problem
     from: "off"
     to: "on"
 actions:
@@ -96,15 +98,17 @@ actions:
     data:
       message: >-
         NVMe drive needs attention:
-        {{ state_attr('binary_sensor.host_nvme_drive_problem', 'reasons') | join(', ') }}
+        {{ state_attr('binary_sensor.nvme_monitor_health_problem', 'reasons') | join(', ') }}
 ```
 
-`from: "off"` keeps a return from unavailable, for example after a restart, from notifying again. The entity IDs follow the device names; adjust them if you renamed a device.
+`from: "off"` keeps a return from unavailable, for example after a restart, from notifying again. The sensor of the first drive is `binary_sensor.nvme_monitor_health_problem`, those of further drives `binary_sensor.nvme_monitor_nvme1_health_problem` to `binary_sensor.nvme_monitor_nvme3_health_problem`; adjust the IDs if you renamed an entity.
 
 ## Troubleshooting
 
 - **The app stops with "No NVMe drive found at /dev/nvme0 to /dev/nvme3".** The host has no NVMe drive, or it is not at `/dev/nvme0` to `/dev/nvme3`. USB enclosures and SATA drives do not provide NVMe SMART data.
 - **The app stops with "No MQTT service available".** Install and set up an MQTT broker, for example the Mosquitto broker app with the MQTT integration, then start the app again.
+- **The log says "MQTT broker not reachable, waiting for it".** At the start the broker did not answer or did not take the discovery; the app tries again every 5 seconds and logs "MQTT broker answers" once it does. If it keeps waiting, check that the MQTT broker runs and that the MQTT integration is set up.
+- **The log says "MQTT broker not reachable (…), retrying every interval".** The app lost the broker while it runs; the sensors become unavailable after three intervals. The log says "MQTT broker answers again" when it is back, and the app announces the sensors again.
 - **The log says "Reading nvme0 failed, retrying every interval".** The drive did not answer. The app keeps trying; the log says when it works again. The web page shows the last values meanwhile.
 - **A drive is missing.** The log names each drive it skipped. Drives added while the app runs show up after a restart of the app.
 - **The entities are unavailable.** The app is stopped, a drive cannot be read, or the app lost its connection to the MQTT broker; the log tells which.
@@ -118,7 +122,7 @@ actions:
 - Some firmware counts more than thermal throttling in the throttling counters, so they grow at normal temperatures. Throttling therefore counts only when the drive also shows heat: a temperature warning, time above its warning or critical temperature, or a composite temperature at most 10 °C below its lowest threshold in one of the two readings. Without any thresholds from the drive the counters alone count. Counters that grow without heat are no drive problem; the web page says so and shows the raw counters, and the log has one info line per episode.
 - The history of the web page starts empty; the drive's counters before it are only shown as totals.
 - The app needs the `SYS_ADMIN` capability: the kernel lets only that read the SMART log through the NVMe admin interface. With it, a process in the app could send any command to the drives, so the app keeps it to the monitor. The web page, the only part reachable over the network (through Home Assistant's ingress only), runs as a user of its own without root, without capabilities and without the Supervisor token. An AppArmor profile allows only the capabilities, networks, programs and paths the app uses. Home Assistant lowers the app's security rating for `SYS_ADMIN`.
-- The broker's credentials are in configuration files only root in the app can read, not on the command line of the MQTT clients. Every client with access to the broker can still change the states on it, as for any MQTT app; with access control lists on your broker, allow the app's user only `nvme_monitor/#` and `homeassistant/device/nvme_monitor/config`, and the same with `nvme_monitor_nvme1` to `nvme_monitor_nvme3` for further drives.
+- The broker's credentials are in configuration files only root in the app can read, not on the command line of the MQTT clients. Every client with access to the broker can still change the states on it, as for any MQTT app; with access control lists on your broker, allow the app's user only `nvme_monitor/#` and `homeassistant/device/nvme_monitor/config`, and the same with `nvme_monitor_nvme1` to `nvme_monitor_nvme3` for further drives (with your `discovery_prefix` instead of `homeassistant` if you changed it).
 - The web page shows no serial number.
 
 ## Removing the app
