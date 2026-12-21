@@ -17,7 +17,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 
 readonly RUFF=ruff==0.17.8
-readonly BROKER=eclipse-mosquitto:2.1.4-alpine
+readonly BROKER=eclipse-mosquitto:2.1.2-alpine
 readonly IMAGE=nvme-monitor:check
 readonly PLAYWRIGHT=playwright==1.66.1
 
