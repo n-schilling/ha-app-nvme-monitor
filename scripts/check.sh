@@ -1,6 +1,7 @@
 #!/bin/bash
 # Runs locally what the CI workflow runs, so a push only confirms what already
-# passed here: the changelog check, shellcheck, ruff, the
+# passed here: the changelog check, shellcheck, ruff, the coverage of the
+# web page's Python code, the
 # image build with its tests (monitor, image, web page), the test against
 # a real MQTT broker and the Page check (scripts/screenshots.py through a
 # made-up ingress, screenshots into a temporary folder, docs/screenshots stays
@@ -9,7 +10,7 @@
 # Usage: scripts/check.sh [--no-docker]
 #
 # The shell linter comes from PATH, else from Docker; ruff from uvx, else PATH;
-# Playwright for the Page check from uv. The
+# coverage (requirements_test.txt) and Playwright for the Page check from uv. The
 # app linter (frenck/action-addon-linter) runs in CI only.
 # The image is built for this machine's architecture only; CI builds amd64
 # and aarch64. --no-docker skips everything that needs Docker.
@@ -20,6 +21,8 @@ readonly RUFF=ruff==0.17.8
 readonly BROKER=eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
 readonly IMAGE=nvme-monitor:check
 readonly PLAYWRIGHT=playwright==1.66.1
+# The coverage reached, rounded down; raised with it, never lowered (as in CI)
+readonly COVERAGE_MIN=99
 
 failed=()
 skipped=()
@@ -74,6 +77,13 @@ ruff_check() {
         ruff check nvme_monitor/rootfs/usr/local/lib tests scripts
     fi
 }
+# The same tests as in the image, here with Python 3.14 and coverage
+coverage_check() {
+    rm -f .coverage
+    uv run --quiet --no-project --python 3.14 --with-requirements requirements_test.txt bash -c '
+        coverage run --source=nvme_monitor/rootfs/usr/local/lib -m unittest discover -s tests -p "test_*.py" 2> /dev/null &&
+        coverage report -m --fail-under="$1"' _ "${COVERAGE_MIN}"
+}
 in_image() { # in_image <entrypoint> <args...>
     local entry=$1
     shift
@@ -103,6 +113,11 @@ run "Changelog has the version ${version}" bash -c \
 run "No compiled Python in the repository" no_pyc
 run "Shell scripts" shell_scripts
 run "Python" ruff_check
+if command -v uv > /dev/null; then
+    run "Coverage" coverage_check
+else
+    skipped+=("Coverage (no uv)")
+fi
 
 if ${docker}; then
     if run "Build" docker build -q --build-arg "BUILD_VERSION=${version}" -t "${IMAGE}" nvme_monitor; then

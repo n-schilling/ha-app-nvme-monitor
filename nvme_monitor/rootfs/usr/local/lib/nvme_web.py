@@ -756,8 +756,6 @@ def written_chart(f: Format, days: dict[str, dict]) -> str:
             index = (date.fromisoformat(first) + timedelta(days=i) - start).days
             if 0 <= index < WRITTEN_DAYS:
                 slots[index] = (grown / length, (first, last, grown, length) if length > 1 else None)
-    if not slots:
-        return ""
     plot_w, plot_h = CHART_W - PAD_L - PAD_R, CHART_H - PAD_T - PAD_B
     slot = plot_w / WRITTEN_DAYS
     width = min(slot - 2, 24)

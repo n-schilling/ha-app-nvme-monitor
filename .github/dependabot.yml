@@ -8,6 +8,15 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  # requirements_test.txt: coverage for CI and scripts/check.sh
+  - package-ecosystem: pip
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    groups:
+      test:
+        patterns: ["*"]
   # The base image in the Dockerfile
   - package-ecosystem: docker
     directory: /nvme_monitor

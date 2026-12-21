@@ -567,5 +567,116 @@ class Server(Fixture):
             self.assertEqual(self.get(base + "/", method)[0], 501)
 
 
+class Usage(Fixture):
+    """The counters nvme-cli reports beside the basic SMART fields."""
+
+    def test_power_on_cycles_busy_and_time_above_the_thresholds(self) -> None:
+        self.write(status(smart=smart(power_on_hours=1234, power_cycles=1520, controller_busy_time=150,
+                                      warning_temp_time=1500, critical_comp_time=2880)))
+        page = self.page(self.state(), tab="overview") + self.page(self.state(), tab="temperature")
+        for label, value in (("Powered on", "51 d 10 h"), ("Power cycles", "1,520"), ("Controller busy", "2 h 30 min"),
+                             ("Time above warning temperature", "1 d 1 h"),
+                             ("Time above critical temperature", "2 d")):
+            self.assertRegex(page, re.escape(label) + r"<.*?>" + re.escape(value) + "<")
+
+    def test_rows_only_for_what_the_drive_reports(self) -> None:
+        self.write(status())
+        page = self.page(self.state())
+        for label in ("Powered on", "Power cycles", "Controller busy", "Time above warning temperature"):
+            self.assertNotIn(label, page)
+
+
+class Durations(unittest.TestCase):
+    def test_two_units_at_most(self) -> None:
+        f = w.Format("en")
+        self.assertEqual([f.duration(s) for s in (45, 12 * 60, 3 * HOUR, 3 * HOUR + 5 * 60, 2 * DAY, 2 * DAY + 4 * HOUR,
+                                                  2 * DAY + 4 * HOUR + 59 * 60)],
+                         ["45 s", "12 min", "3 h", "3 h 5 min", "2 d", "2 d 4 h", "2 d 4 h"])
+
+
+class SharedFiles(unittest.TestCase):
+    """The page still comes when a file all the apps share cannot be read."""
+
+    def setUp(self) -> None:
+        self.missing = Path(tempfile.mkdtemp()) / "missing"
+        self.addCleanup(self.missing.parent.rmdir)
+
+    def test_stylesheet_unreadable(self) -> None:
+        w.stylesheet.cache_clear()
+        self.addCleanup(w.stylesheet.cache_clear)
+        with unittest.mock.patch.object(w, "STYLESHEET", self.missing / "ha.css"), \
+                self.assertLogs(w.LOGGER, "WARNING") as logs:
+            self.assertEqual(w.stylesheet(), "")
+        self.assertIn("Cannot read the stylesheet", logs.output[0])
+
+    def test_shared_script_unreadable_leaves_the_other(self) -> None:
+        with unittest.mock.patch.object(w, "FRAME_SCRIPT", self.missing / "ha-frame.js"), \
+                self.assertLogs(w.LOGGER, "WARNING") as logs:
+            self.assertEqual(w.shared_script(), w.SHARED_SCRIPT.read_text())
+        self.assertIn("Cannot read the shared script ha-frame.js", logs.output[0])
+
+
+class Saving(Fixture):
+    def test_failed_save_is_logged_and_tried_again(self) -> None:
+        path = Path(self.tmp.name) / "web" / "history.json"
+        history = w.History(path)
+        history.add("nvme0", status())
+        with self.assertLogs(w.LOGGER, "WARNING") as logs:
+            history.maybe_save(NOW)
+        self.assertIn("Cannot save", logs.output[0])
+        self.assertFalse(path.exists())
+        # The folder is there again: the next poll saves, without waiting five minutes
+        path.parent.mkdir()
+        history.maybe_save(NOW + w.POLL)
+        self.assertIn("nvme0", json.loads(path.read_text())["drives"])
+
+
+class Loop(Fixture):
+    def test_a_failed_read_does_not_stop_the_loop(self) -> None:
+        state = w.State(w.History(self.path), self.dir, clock=lambda: NOW)
+
+        class Stop(Exception):
+            pass
+
+        with unittest.mock.patch.object(state, "refresh", side_effect=[OSError("gone"), None]) as refresh, \
+                unittest.mock.patch.object(w.time, "sleep", side_effect=[None, Stop]) as sleep, \
+                self.assertLogs(w.LOGGER, "ERROR") as logs, self.assertRaises(Stop):
+            state.run()
+        self.assertEqual(refresh.call_count, 2)
+        sleep.assert_called_with(w.POLL)
+        self.assertIn("Reading the status files failed", logs.output[0])
+
+
+class Main(Fixture):
+    def test_serves_and_saves_the_history_when_stopped(self) -> None:
+        self.write(status())
+        made = {}
+        real_handler = w.handler
+
+        def handler(state, slug, allowed):
+            made.update(state=state, slug=slug, allowed=allowed)
+            state.history.add("nvme0", status())
+            return real_handler(state, slug, allowed)
+
+        def serve_forever(server):
+            made["address"] = server.server_address
+            server.server_close()
+            raise SystemExit(0)  # as the TERM handler leaves
+
+        with unittest.mock.patch.multiple(w, PORT=0, HISTORY=self.path, handler=handler), \
+                unittest.mock.patch.dict(os.environ, {"HOSTNAME": "a4b1f1df-nvme-monitor"}), \
+                unittest.mock.patch.object(w.State, "run"), \
+                unittest.mock.patch.object(w.Server, "serve_forever", serve_forever), \
+                unittest.mock.patch.object(w.signal, "signal") as signal, \
+                unittest.mock.patch.object(w.logging, "basicConfig"), \
+                self.assertLogs(w.LOGGER, "INFO") as logs, self.assertRaises(SystemExit):
+            w.main()
+        self.assertEqual((made["slug"], made["allowed"]), ("a4b1f1df_nvme_monitor", {w.INGRESS_PEER}))
+        self.assertEqual(made["address"][0], "0.0.0.0")
+        self.assertEqual(signal.call_args[0][0], w.signal.SIGTERM)
+        self.assertIn("Web page on port 0 (ingress)", logs.output[0])
+        self.assertIn("nvme0", json.loads(self.path.read_text())["drives"])
+
+
 if __name__ == "__main__":
     unittest.main()

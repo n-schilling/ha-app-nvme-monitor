@@ -48,6 +48,13 @@ jobs:
         run: |
           pip install ruff==0.17.8
           ruff check nvme_monitor/rootfs/usr/local/lib tests scripts
+      - name: Coverage
+        # The web page's tests outside the image, measuring its Python code.
+        # The coverage reached, rounded down; raised with it, never lowered
+        run: |
+          pip install -r requirements_test.txt
+          coverage run --source=nvme_monitor/rootfs/usr/local/lib -m unittest discover -s tests -p 'test_*.py'
+          coverage report -m --fail-under=99
 
   test:
     name: Build and test (${{ matrix.arch }})
