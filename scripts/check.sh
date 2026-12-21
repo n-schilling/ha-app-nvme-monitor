@@ -17,7 +17,9 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 
-readonly RUFF=ruff==0.17.8
+# ruff in the version of requirements_test.txt, which Dependabot keeps current
+RUFF=$(grep '^ruff==' requirements_test.txt)
+readonly RUFF
 readonly BROKER=eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
 readonly IMAGE=nvme-monitor:check
 readonly PLAYWRIGHT=playwright==1.66.1
@@ -110,6 +112,7 @@ broker_test() {
 
 run "Changelog has the version ${version}" bash -c \
     '.github/scripts/changelog-section.sh nvme_monitor/CHANGELOG.md "$1" > /dev/null' _ "${version}"
+run "Links of the README and the documents" python3 .github/scripts/check-links.py
 run "No compiled Python in the repository" no_pyc
 run "Shell scripts" shell_scripts
 run "Python" ruff_check

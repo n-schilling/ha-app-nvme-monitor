@@ -29,6 +29,8 @@ jobs:
           path: ./nvme_monitor
       - name: Changelog has the version
         run: .github/scripts/changelog-section.sh nvme_monitor/CHANGELOG.md "$(yq -r '.version' nvme_monitor/config.yaml)" > /dev/null
+      - name: Links of the README and the documents
+        run: python3 .github/scripts/check-links.py
       - name: No compiled Python in the repository
         run: |
           if git ls-files | grep -E '(^|/)__pycache__/|\.pyc$'; then
@@ -46,13 +48,12 @@ jobs:
           python-version: "3.14"
       - name: Python
         run: |
-          pip install ruff==0.17.8
+          pip install -r requirements_test.txt
           ruff check nvme_monitor/rootfs/usr/local/lib tests scripts
       - name: Coverage
         # The web page's tests outside the image, measuring its Python code.
         # The coverage reached, rounded down; raised with it, never lowered
         run: |
-          pip install -r requirements_test.txt
           coverage run --source=nvme_monitor/rootfs/usr/local/lib -m unittest discover -s tests -p 'test_*.py'
           coverage report -m --fail-under=99
 

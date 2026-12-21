@@ -1,2 +1,3 @@
 # CI and scripts/check.sh only, not in the image
 coverage==7.18.0
+ruff==0.17.8
