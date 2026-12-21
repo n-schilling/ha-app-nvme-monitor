@@ -1,7 +1,7 @@
 """The Page check, and the screenshots in docs/screenshots.
 
     docker build --build-arg BUILD_VERSION=<version> -t nvme-monitor:page nvme_monitor
-    uv run --with playwright==1.65.0 python scripts/screenshots.py --image nvme-monitor:page
+    uv run --with playwright==1.66.1 python scripts/screenshots.py --image nvme-monitor:page
 
 Starts the web page of the built image in a throwaway container with made-up
 demo data (status files and two months of history written here; nothing is
@@ -31,7 +31,7 @@ French around the frame) over the browser's, reloading once. Then it takes
 the screenshots, into docs/screenshots or the folder given with --out.
 
 The browser is the installed Google Chrome, else Playwright's Chromium
-(`uv run --with playwright==1.65.0 playwright install chromium` once).
+(`uv run --with playwright==1.66.1 playwright install chromium` once).
 """
 
 from __future__ import annotations
