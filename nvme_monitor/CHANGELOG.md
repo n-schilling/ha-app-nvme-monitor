@@ -11,6 +11,7 @@ All notable changes to this app are documented here. The format follows [Keep a 
 ### Fixed
 
 - When the MQTT broker was not yet reachable at the start (after a reboot, or while it was still starting), the monitor stopped at once and was restarted every second; it now waits for the broker with one warning and then sends the discovery
+- When the MQTT broker could not be read during the discovery while the device message still went through, the hand-over of sensors from versions before 2.1.0 and the removal of sensors that are gone were skipped for good; the device is now announced only after a successful read, and the next round tries again. After the broker was away, the discovery is sent again
 
 ## [3.6.0] - 2026-12-02
 

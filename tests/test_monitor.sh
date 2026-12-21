@@ -172,6 +172,21 @@ expect 'migration before the device message' \
 expect 'old topics cleared' "$(last homeassistant/sensor/nvme_monitor/temp_composite/config)|$(last homeassistant/sensor/nvme_monitor_nvme1/wear/config)" '|'
 : > "${RETAINED}"
 
+echo '# Broker away while the old topics are read'
+# The read fails, the device message would go through: the hand-over waits
+# for the next round instead of being skipped for good
+printf '%s\t%s\n' homeassistant/sensor/nvme_monitor/temp_composite/config '{"unique_id":"nvme_monitor_temp_composite"}' \
+    > "${RETAINED}"
+rm -f "${PUBLISHED}.scalls"
+SUB_FAIL=1 run_monitor /tests/fixtures/smart-log.json
+expect 'old topic migrated with the next round' "$(grep -c '{"migrate_discovery":true}' "${PUBLISHED}")" 1
+expect 'hand-over logged' "$(grep -c '1 entities of nvme_monitor moved to device discovery' "${WORK}/log")" 1
+expect 'device announced once, after the read' "$(grep -c '^homeassistant/device/nvme_monitor/config	' "${PUBLISHED}")" 1
+expect 'one warning for the failed discovery' "$(grep -c 'MQTT discovery not sent, trying again every interval' "${WORK}/log")" 1
+expect 'no raw errors from the read' "$(grep -c '^Error: ' "${WORK}/log")" 0
+rm -f "${PUBLISHED}.scalls"
+: > "${RETAINED}"
+
 echo '# A worn drive'
 NVME1_LOG=/tests/fixtures/smart-log-worn.json run_monitor /tests/fixtures/smart-log.json
 expect 'drive problem names every reason' "$(last nvme_monitor_nvme1/health_problem)|$(last nvme_monitor_nvme1/health_problem/attr)" \
@@ -259,6 +274,8 @@ PUB_FAIL=1 run_monitor /tests/fixtures/smart-log.json
 expect 'warning while away' "$(grep -c 'MQTT broker not reachable' "${WORK}/log")" 1
 expect 'back in the log' "$(grep -c 'MQTT broker answers again' "${WORK}/log")" 1
 expect 'states published again' "$(last nvme_monitor/health_problem)|$(grep -c '^nvme_monitor/availability	online$' "${PUBLISHED}")" 'OFF|1'
+expect 'discovery sent again after the broker was away' \
+    "$(grep -c '^homeassistant/device/nvme_monitor/config	' "${PUBLISHED}")" 2
 rm -f "${PUBLISHED}.calls"
 
 echo '# Broker still starting'

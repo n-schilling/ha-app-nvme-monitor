@@ -60,6 +60,9 @@ write_mqtt_config
 export XDG_CONFIG_HOME=${MQTT_CONFIG}
 
 pub() { mosquitto_pub -r -t "$1" -s; }
+# The clients read the broker from their configuration files: no options
+# shellcheck disable=SC2034  # used by mqtt-device.sh
+MQ=()
 # shellcheck source=../../../../usr/local/lib/mqtt-device.sh
 source /usr/local/lib/mqtt-device.sh
 # Removes a retained message (mosquitto_pub refuses an empty message on stdin)
@@ -174,11 +177,12 @@ discover_drive() {
         "${PREFIX}/+/${n}/+/config"
 }
 
+# Fails at the first drive whose device the broker could not take (or not be
+# read for); the caller tries again with the next round
 publish_discovery() {
-    bashio::log.info 'Sending MQTT discovery...'
     local d t
     for d in "${DRIVES[@]}"; do
-        discover_drive "${d}"
+        discover_drive "${d}" || return 1
         # The values moved to the web page in 3.0.0: remove the retained
         # states of the sensors before; md_announce removed their entities
         for t in temp_composite temp_sensor1 temp_sensor2 data_written percent_used available_spare \
@@ -194,6 +198,7 @@ publish_discovery() {
              "${NODE}/crashes_boot" "${NODE}/crashes_window" "${NODE}/crashes_window/attr"; do
         clear_topic "${t}" || true
     done
+    bashio::log.info 'MQTT discovery sent'
 }
 
 # The previous SMART log per drive; empty = nothing to compare yet
@@ -358,7 +363,6 @@ hold_availability &
 HOLDER=$!
 trap stop EXIT TERM INT
 
-publish_discovery
 for d in "${DRIVES[@]}"; do
     read_thresholds "${d}" || bashio::log.warning "Temperature thresholds of ${d} not readable"
     bashio::log.info "Monitoring ${d}: $(jq -r '.model + " (firmware " + .sw_version + ")"' <<< "${DEVICE[${d}]}")"
@@ -367,6 +371,10 @@ bashio::log.info "Interval ${INTERVAL}s"
 
 # Warnings once per outage, not on every interval
 BROKER_AWAY=0
+# The discovery is sent with the first round and again after the broker was
+# away (it may have lost its retained messages), each round until it works
+DISCOVERED=0
+DISCOVERY_FAILED=0
 while true; do
     STATES=()
     for d in "${DRIVES[@]}"; do
@@ -382,14 +390,26 @@ while true; do
             write_status "${d}" ''
         fi
     done
+    if (( ! DISCOVERED )); then
+        if publish_discovery; then
+            DISCOVERED=1
+            DISCOVERY_FAILED=0
+        elif (( ! DISCOVERY_FAILED && ! BROKER_AWAY )); then
+            bashio::log.warning 'MQTT discovery not sent, trying again every interval'
+            DISCOVERY_FAILED=1
+        fi
+    fi
     # Again on every round, in case the broker lost its retained messages
     STATES+=("${AVAIL}" online)
     if send_states; then
         (( BROKER_AWAY )) && bashio::log.info 'MQTT broker answers again'
         BROKER_AWAY=0
-    elif (( ! BROKER_AWAY )); then
-        bashio::log.warning "MQTT broker not reachable (${PUB_ERROR:-no answer}), retrying every interval"
-        BROKER_AWAY=1
+    else
+        DISCOVERED=0
+        if (( ! BROKER_AWAY )); then
+            bashio::log.warning "MQTT broker not reachable (${PUB_ERROR:-no answer}), retrying every interval"
+            BROKER_AWAY=1
+        fi
     fi
     pause "${INTERVAL}"
 done
