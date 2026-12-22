@@ -11,7 +11,7 @@
 #
 # Usage: scripts/check.sh [--no-docker]
 #
-# The shell linter comes from PATH, else from Docker; ruff from uvx, else PATH;
+# ruff and shellcheck run in their pinned versions (.github/scripts/pinned.sh);
 # coverage (requirements_test.txt) and Playwright for the Page check from uv. The
 # app linter (frenck/action-addon-linter) runs in CI only.
 # The image is built for this machine's architecture only; CI builds amd64
@@ -19,9 +19,6 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 
-# ruff in the version of requirements_test.txt, which Dependabot keeps current
-RUFF=$(grep '^ruff==' requirements_test.txt)
-readonly RUFF
 readonly BROKER=eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
 readonly IMAGE=nvme-monitor:check
 readonly PLAYWRIGHT=playwright==1.66.1
@@ -63,23 +60,11 @@ version=$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' nvme_monitor/con
 no_pyc() { ! git ls-files | grep -E '(^|/)__pycache__/|\.pyc$'; }
 shell_scripts() {
     local files=(nvme_monitor/rootfs/etc/s6-overlay/s6-rc.d/*/run nvme_monitor/rootfs/usr/local/lib/mqtt-device.sh
-                 tests/test_*.sh tests/apparmor.sh tests/stubs/nvme tests/stubs/mosquitto_* scripts/*.sh)
-    local args=(--shell=bash --severity=warning --external-sources)
-    if command -v shellcheck > /dev/null; then
-        shellcheck "${args[@]}" "${files[@]}"
-    elif ${docker}; then
-        docker run --rm -v "${PWD}:/mnt:ro" -w /mnt koalaman/shellcheck:stable "${args[@]}" "${files[@]}"
-    else
-        echo "no shellcheck and no Docker" >&2
-        return 1
-    fi
+                 tests/test_*.sh tests/apparmor.sh tests/stubs/nvme tests/stubs/mosquitto_* scripts/*.sh .github/scripts/*.sh)
+    .github/scripts/pinned.sh shellcheck --shell=bash --severity=warning --external-sources "${files[@]}"
 }
 ruff_check() {
-    if command -v uvx > /dev/null; then
-        uvx "${RUFF}" check . && uvx "${RUFF}" format --check .
-    else
-        ruff check . && ruff format --check .
-    fi
+    .github/scripts/pinned.sh ruff check . && .github/scripts/pinned.sh ruff format --check .
 }
 # The same tests as in the image, here with Python 3.14 and coverage
 coverage_check() {
