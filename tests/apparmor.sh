@@ -5,14 +5,17 @@
 #   page as user nvmeweb without capabilities, the monitor as root
 # - the monitor reads a drive and sends the Drive problem sensor to a real
 #   MQTT broker; the page answers Home Assistant's ingress proxy
-# - the page's user sets a damaged history aside and saves a new one, also
-#   over files that belong to root
+# - the first start with an empty /data creates the page's folder and saves
+#   the history
 # - a regular stop says offline
+# - at the next start with the same /data the page's user sets a damaged
+#   history aside and saves a new one, also over files that belong to root
 # - the kernel logs no denial for the profile
-# Then a copy of the profile without one rule the app needs (reading
-# /usr/local/lib, where the page and the shared MQTT library are) is loaded
-# under its own name: the app must fail under it and the kernel must log the
-# denial, so the check above would catch a missing rule.
+# Then two copies of the profile, each without one rule the app needs, are
+# loaded under their own names: reading /usr/local/lib (the page and the
+# shared MQTT library), and writing to /data (the first start). Started with
+# an empty /data, the page must not answer under either, and the kernel must
+# log the denial, so the checks above would catch a missing rule.
 #
 # Stand-ins: the Supervisor's API (tests/fake_supervisor.py: the MQTT service
 # and the options), the drive (tests/stubs/nvme with the fixtures, an empty
@@ -34,7 +37,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 profile_file="${here}/../nvme_monitor/apparmor.txt"
 work=$(mktemp -d)
 net=nvme-aa-$$
-readonly APP_IP=172.30.32.10 INGRESS_IP=172.30.32.2 SHARE=/usr/local/share/nvme-test
+readonly APP_IP=172.30.32.10 APP2_IP=172.30.32.11 INGRESS_IP=172.30.32.2 SHARE=/usr/local/share/nvme-test
 containers=()
 failed=0
 
@@ -45,7 +48,9 @@ cleanup() {
     done
     docker network rm "${net}" > /dev/null 2>&1 || true
     if ${apparmor}; then
-        sudo apparmor_parser -R "${work}/negative.txt" > /dev/null 2>&1 || true
+        for f in "${work}"/negative_*.txt; do
+            sudo apparmor_parser -R "${f}" > /dev/null 2>&1 || true
+        done
     fi
     rm -rf "${work}"
 }
@@ -79,18 +84,13 @@ docker run -d --name "${net}-supervisor" --network "${net}" --network-alias supe
     -v "${work}/options.json:/options.json:ro" -v "${here}/fake_supervisor.py:/fake_supervisor.py:ro" \
     --entrypoint python3 "${image}" /fake_supervisor.py /options.json broker > /dev/null
 
-# start_app <name> [<profile>]: the image with its own init, as the Supervisor starts it
+# start_app <name> <address> [<profile>]: the image with its own init, as the
+# Supervisor starts it: a new container each time, /data stays (volume <name>)
 start_app() {
     local -a security=()
-    [[ -n "${2:-}" ]] && security=(--security-opt "apparmor=$2")
+    [[ -n "${3:-}" ]] && security=(--security-opt "apparmor=$3")
     containers+=("$1")
-    # The page's folder as after an earlier start, with a history cut short
-    # next to one set aside before; the two files belong to root
-    docker run --rm --network none -v "$1:/data" --entrypoint bash "${image}" -c '
-        install -d -o nvmeweb -g nvmeweb -m 700 /data/web
-        printf "{\"drives\": {\"nvme0\": {\"hou" > /data/web/history.json
-        echo older > /data/web/history.json.broken'
-    docker run -d --name "$1" --network "${net}" --ip "${APP_IP}" --hostname a0d7b954-nvme-monitor \
+    docker run -d --name "$1" --network "${net}" --ip "$2" --hostname a0d7b954-nvme-monitor \
         --cap-add SYS_ADMIN ${security[@]+"${security[@]}"} -v "$1:/data" \
         -e SUPERVISOR_TOKEN=test -e NVME_SYSFS="${SHARE}/sysfs" -e FIXTURES="${SHARE}/fixtures" \
         -e SMART_LOG="${SHARE}/fixtures/smart-log.json" \
@@ -101,26 +101,41 @@ start_app() {
 data_file() { docker cp "${net}-app:/data/$1" - 2> /dev/null | tar -xO 2> /dev/null || true; }
 # As Home Assistant's ingress proxy and an MQTT client next to the app
 client() { docker run --rm --network "${net}" --ip "${INGRESS_IP}" --entrypoint bash "${image}" -c "$1"; }
-# The page's status code, waiting up to $1 seconds for an answer
+# The page's status code at address $2, waiting up to $1 seconds for an answer
 page_status() {
     client "for _ in \$(seq 1 $1); do
-        python3 -c 'import urllib.request; print(urllib.request.urlopen(\"http://${APP_IP}:8099/\", timeout=2).status)' \
+        python3 -c 'import urllib.request; print(urllib.request.urlopen(\"http://$2:8099/\", timeout=2).status)' \
             2> /dev/null && exit 0
         sleep 1
     done; echo none"
 }
+# The page reads the status files every 15 seconds
+page_shows_reading() {
+    local page
+    page=$(client "for _ in \$(seq 1 45); do
+        python3 -c 'import urllib.request; print(urllib.request.urlopen(\"http://${APP_IP}:8099/\", timeout=2).read().decode())' \
+            2> /dev/null | grep -o 'The drive is healthy' && exit 0
+        sleep 1
+    done")
+    [[ "${page}" == 'The drive is healthy' ]] && ok 'the page shows the reading' || fail 'the page shows no reading'
+}
+history_saved() {
+    local saved
+    saved=$(data_file web/history.json | jq -c '.drives | keys' 2> /dev/null || true)
+    [[ "${saved}" == '["nvme0"]' ]] && ok "$1" || fail "$1: '${saved}'"
+}
 # Host process of the app whose command line contains $2: "pid user"
 process() { docker top "$1" -eo pid,user,args | awk -v want="$2" 'NR > 1 && index($0, want) { print $1, $2; exit }'; }
 
+profile=''
 ${apparmor} && start=$(kernel_lines)
 if ${apparmor}; then
     sudo apparmor_parser -r -W "${profile_file}"
-    start_app "${net}-app" nvme_monitor
-else
-    start_app "${net}-app"
+    profile=nvme_monitor
 fi
+start_app "${net}-app" "${APP_IP}" "${profile}"
 
-echo '# The app under its profile'
+echo '# The first start, with an empty /data'
 state=$(client 'for _ in $(seq 1 60); do
     s=$(mosquitto_sub -h broker -t nvme_monitor/health_problem --retained-only -W 1 -C 1 2> /dev/null) && [ "$s" = OFF ] && break
     sleep 1
@@ -129,15 +144,9 @@ done; echo "${s:-}"')
 device=$(client 'mosquitto_sub -h broker -t homeassistant/device/nvme_monitor/config --retained-only -W 2 -C 1 2> /dev/null' \
     | jq -c '.components | keys' 2> /dev/null || true)
 [[ "${device}" == '["health_problem"]' ]] && ok 'device discovery sent' || fail "device discovery: '${device}'"
-code=$(page_status 30)
+code=$(page_status 30 "${APP_IP}")
 [[ "${code}" == 200 ]] && ok 'the page answers the ingress proxy' || fail "page: ${code}"
-# The page reads the status files every 15 seconds
-page=$(client "for _ in \$(seq 1 30); do
-    python3 -c 'import urllib.request; print(urllib.request.urlopen(\"http://${APP_IP}:8099/\").read().decode())' \
-        | grep -o 'The drive is healthy' && exit 0
-    sleep 1
-done")
-[[ "${page}" == 'The drive is healthy' ]] && ok 'the page shows the reading' || fail 'the page shows no reading'
+page_shows_reading
 
 # s6 starts each service as ./run in its folder; the page's run hands over
 # to python, so the monitor is the one still running ./run
@@ -161,10 +170,22 @@ echo '# A regular stop'
 docker stop -t 20 "${net}-app" > /dev/null
 avail=$(client 'mosquitto_sub -h broker -t nvme_monitor/availability --retained-only -W 2 -C 1 2> /dev/null' || true)
 [[ "${avail}" == offline ]] && ok 'offline after the stop' || fail "availability: '${avail}'"
+history_saved 'the history is saved in the folder made at the start'
+[[ -z "$(data_file web/history.json.broken)" ]] && ok 'nothing set aside' || fail 'a history was set aside at the first start'
+
+echo '# The next start, with a damaged history'
+docker rm -f "${net}-app" > /dev/null
+# The history cut short, next to one set aside before; both belong to root
+docker run --rm --network none -v "${net}-app:/data" --entrypoint bash "${image}" -c '
+    rm /data/web/history.json
+    printf "{\"drives\": {\"nvme0\": {\"hou" > /data/web/history.json
+    echo older > /data/web/history.json.broken'
+start_app "${net}-app" "${APP_IP}" "${profile}"
+page_shows_reading
+docker stop -t 20 "${net}-app" > /dev/null
 [[ "$(data_file web/history.json.broken)" == '{"drives": {"nvme0": {"hou' ]] \
     && ok 'the damaged history is set aside' || fail 'the damaged history is not set aside'
-saved=$(data_file web/history.json | jq -c '.drives | keys' 2> /dev/null || true)
-[[ "${saved}" == '["nvme0"]' ]] && ok 'a new history is saved' || fail "new history: '${saved}'"
+history_saved 'a new history is saved'
 
 if ${apparmor}; then
     found=$(denials nvme_monitor "${start}")
@@ -176,21 +197,35 @@ if ${apparmor}; then
     fi
 
     echo '# The check catches a missing rule'
-    # The same profile without reading /usr/local/lib, under its own name
-    grep -v '^  /usr/local/lib/\*\* rm,$' "${profile_file}" \
-        | sed 's/^profile nvme_monitor /profile nvme_monitor_negative /' > "${work}/negative.txt"
-    if cmp -s "${profile_file}" "${work}/negative.txt" || ! grep -q '^profile nvme_monitor_negative ' "${work}/negative.txt"; then
-        fail 'the copy of the profile is not as expected'
-    fi
+    # negative <name> <rule>: loads the profile without the rule as nvme_monitor_<name>
+    negative() {
+        local copy="${work}/negative_$1.txt"
+        grep -vxF "  $2" "${profile_file}" | sed "s/^profile nvme_monitor /profile nvme_monitor_$1 /" > "${copy}"
+        if (( $(wc -l < "${profile_file}") - $(wc -l < "${copy}") != 1 )) || ! grep -q "^profile nvme_monitor_$1 " "${copy}"; then
+            fail "the copy of the profile without '$2' is not as expected"
+        fi
+        sudo apparmor_parser -r -W "${copy}"
+    }
+    # denied <name> <path>: the kernel logged a denial below the path
+    denied() {
+        local found
+        found=$(denials "nvme_monitor_$1" "${start}" | grep -F "name=\"$2" || true)
+        [[ -n "${found}" ]] && ok "without $1: the kernel logs the denial: $(head -1 <<< "${found}" | grep -o 'name="[^"]*"')" \
+            || fail "without $1: no denial logged for $2"
+    }
     start=$(kernel_lines)
-    sudo apparmor_parser -r -W "${work}/negative.txt"
+    negative lib '/usr/local/lib/** rm,'
+    negative data '/data/** rwk,'
     docker rm -f "${net}-app" > /dev/null
-    start_app "${net}-negative" nvme_monitor_negative
-    code=$(page_status 20)
-    [[ "${code}" != 200 ]] && ok "the app fails without the rule (page: ${code})" || fail 'the app works without the rule'
-    found=$(denials nvme_monitor_negative "${start}")
-    [[ -n "${found}" ]] && ok "the kernel logs the denial: $(head -1 <<< "${found}" | grep -o 'name="[^"]*"')" \
-        || fail 'no denial logged without the rule'
+    # Both at once, so the wait for a page that must not come is spent once
+    start_app "${net}-lib" "${APP_IP}" nvme_monitor_lib
+    start_app "${net}-data" "${APP2_IP}" nvme_monitor_data
+    code=$(page_status 20 "${APP_IP}")
+    [[ "${code}" != 200 ]] && ok "without lib: the page fails (${code})" || fail 'without lib: the page works'
+    code=$(page_status 2 "${APP2_IP}")
+    [[ "${code}" != 200 ]] && ok "without data: the page fails at the first start (${code})" || fail 'without data: the page works'
+    denied lib /usr/local/lib/
+    denied data /data/web
 else
     echo 'skipped: the profile itself (no AppArmor here)'
 fi
