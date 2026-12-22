@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs locally what the CI workflow runs, so a push only confirms what already
 # passed here: the changelog check, the links of the documents, shellcheck,
-# ruff, the coverage of the
+# ruff, mypy, the coverage of the
 # web page's Python code, the
 # image build with its tests (monitor, image, web page), the test against
 # a real MQTT broker, the app under its AppArmor profile (where the kernel
@@ -12,7 +12,7 @@
 # Usage: scripts/check.sh [--no-docker]
 #
 # ruff and shellcheck run in their pinned versions (.github/scripts/pinned.sh);
-# coverage (requirements_test.txt) and Playwright for the Page check from uv. The
+# mypy and coverage (requirements_test.txt) and Playwright for the Page check from uv. The
 # app linter (frenck/action-addon-linter) runs in CI only.
 # The image is built for this machine's architecture only; CI builds amd64
 # and aarch64. --no-docker skips everything that needs Docker.
@@ -66,6 +66,10 @@ shell_scripts() {
 ruff_check() {
     .github/scripts/pinned.sh ruff check . && .github/scripts/pinned.sh ruff format --check .
 }
+# mypy over the app's own code (mypy.ini)
+typing_check() {
+    uv run --quiet --no-project --python 3.14 --with-requirements requirements_test.txt mypy
+}
 # The same tests as in the image, here with Python 3.14 and coverage
 coverage_check() {
     rm -f .coverage
@@ -104,8 +108,10 @@ run "No compiled Python in the repository" no_pyc
 run "Shell scripts" shell_scripts
 run "Python" ruff_check
 if command -v uv > /dev/null; then
+    run "Strict typing" typing_check
     run "Coverage" coverage_check
 else
+    skipped+=("Strict typing (no uv)")
     skipped+=("Coverage (no uv)")
 fi
 

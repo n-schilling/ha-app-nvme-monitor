@@ -24,6 +24,7 @@ only. The app's interval and version come in through the environment.
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
 from datetime import date, timedelta
 import functools
 import hashlib
@@ -39,6 +40,7 @@ import socketserver
 import sys
 import threading
 import time
+from typing import TypedDict
 from urllib.parse import parse_qs
 
 LOGGER = logging.getLogger("nvme_web")
@@ -81,7 +83,7 @@ TROUBLE = DAY_KEYS[:4]
 # Bits of the critical warning field (NVMe base specification)
 WARNING_BITS = ("spare", "temperature", "reliability", "read_only", "backup", "pmr")
 
-TEXT = {
+TEXT: dict[str, dict[str, str]] = {
     "en": {
         "menu": "Menu",
         "settings": "Settings",
@@ -93,13 +95,11 @@ TEXT = {
         "problem": "The drive needs attention",
         "unreadable": "SMART log not readable since {}; the values are from the last reading",
         "stale": "No reading for {}: the monitor does not run",
-        "reasons": {
-            "warning": "Critical warning: {}",
-            "media_errors": "{} media errors",
-            "spare": "Spare at {} %, threshold {} %",
-            "worn": "Rated endurance used up ({} %)",
-            "heat": "Thermal throttling, {}",
-        },
+        "reason_warning": "Critical warning: {}",
+        "reason_media_errors": "{} media errors",
+        "reason_spare": "Spare at {} %, threshold {} %",
+        "reason_worn": "Rated endurance used up ({} %)",
+        "reason_heat": "Thermal throttling, {}",
         "drive": "Drive",
         "model": "Model",
         "firmware": "Firmware",
@@ -121,14 +121,12 @@ TEXT = {
         "unsafe_sub": "power lost without a clean shutdown",
         "critical": "Critical warning",
         "none": "None",
-        "bits": {
-            "spare": "spare below threshold",
-            "temperature": "temperature",
-            "reliability": "reliability degraded",
-            "read_only": "read only",
-            "backup": "volatile memory backup failed",
-            "pmr": "persistent memory read only",
-        },
+        "bit_spare": "spare below threshold",
+        "bit_temperature": "temperature",
+        "bit_reliability": "reliability degraded",
+        "bit_read_only": "read only",
+        "bit_backup": "volatile memory backup failed",
+        "bit_pmr": "persistent memory read only",
         "temperatures": "Temperatures",
         "composite": "Composite",
         "sensor": "Sensor {}",
@@ -187,13 +185,11 @@ TEXT = {
         "problem": "Das Laufwerk braucht Aufmerksamkeit",
         "unreadable": "SMART-Log seit {} nicht lesbar; die Werte stammen von der letzten Abfrage",
         "stale": "Seit {} keine Abfrage: Der Monitor läuft nicht",
-        "reasons": {
-            "warning": "Kritische Warnung: {}",
-            "media_errors": "{} Medienfehler",
-            "spare": "Reserve bei {} %, Schwelle {} %",
-            "worn": "Nennlebensdauer aufgebraucht ({} %)",
-            "heat": "Hitzedrosselung, {}",
-        },
+        "reason_warning": "Kritische Warnung: {}",
+        "reason_media_errors": "{} Medienfehler",
+        "reason_spare": "Reserve bei {} %, Schwelle {} %",
+        "reason_worn": "Nennlebensdauer aufgebraucht ({} %)",
+        "reason_heat": "Hitzedrosselung, {}",
         "drive": "Laufwerk",
         "model": "Modell",
         "firmware": "Firmware",
@@ -215,14 +211,12 @@ TEXT = {
         "unsafe_sub": "Strom weg ohne sauberes Herunterfahren",
         "critical": "Kritische Warnung",
         "none": "Keine",
-        "bits": {
-            "spare": "Reserve unter Schwelle",
-            "temperature": "Temperatur",
-            "reliability": "Zuverlässigkeit gesunken",
-            "read_only": "nur lesbar",
-            "backup": "Sicherung des flüchtigen Speichers fehlgeschlagen",
-            "pmr": "persistenter Speicher nur lesbar",
-        },
+        "bit_spare": "Reserve unter Schwelle",
+        "bit_temperature": "Temperatur",
+        "bit_reliability": "Zuverlässigkeit gesunken",
+        "bit_read_only": "nur lesbar",
+        "bit_backup": "Sicherung des flüchtigen Speichers fehlgeschlagen",
+        "bit_pmr": "persistenter Speicher nur lesbar",
         "temperatures": "Temperaturen",
         "composite": "Gesamt",
         "sensor": "Sensor {}",
@@ -421,21 +415,102 @@ SCRIPT_HASH = "sha256-" + base64.b64encode(hashlib.sha256(SCRIPT.encode()).diges
 
 
 # --- Status files and history -------------------------------------------------------
-def read_status(directory: Path) -> dict[str, dict]:
+class Throttling(TypedDict):
+    """What the monitor makes of the throttling counters: heat or counter, and the detail to it."""
+
+    kind: str
+    detail: str
+
+
+class Status(TypedDict):
+    """What the page uses of a drive's status file (write_status in monitor/run)."""
+
+    drive: str
+    name: str
+    model: str
+    firmware: str
+    capacity: float | None
+    at: float
+    failing_since: float | None
+    readable: bool
+    # The fields of the SMART log by nvme-cli's names; empty = never read
+    smart: dict[str, float]
+    # In °C; only those the drive reports
+    thresholds: dict[str, float]
+    heat_margin: float
+    throttling: Throttling | None
+    errors: list[dict[str, float]]
+
+
+class Entry(TypedDict):
+    """The history of one drive."""
+
+    hours: dict[str, list[float]]  # start of the hour (epoch): lowest and highest °C
+    days: dict[str, dict[str, int]]  # ISO day: the counters of DAY_KEYS
+
+
+def number(value: object) -> float | None:
+    return value if isinstance(value, int | float) else None
+
+
+def numbers(value: object) -> dict[str, float]:
+    """The fields of a JSON object that hold a number; the others count as not reported."""
+    if not isinstance(value, dict):
+        return {}
+    return {key: n for key, n in value.items() if isinstance(n, int | float)}
+
+
+def text(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def status_of(raw: object) -> Status | None:
+    """A status file's content, checked once here; None when it is not one."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("smart"), dict):
+        return None
+    at = number(raw.get("at"))
+    if at is None:
+        return None
+    throttling, errors, margin = raw.get("throttling"), raw.get("errors"), raw.get("heat_margin")
+    return {
+        "drive": text(raw.get("drive")),
+        "name": text(raw.get("name")),
+        "model": text(raw.get("model")),
+        "firmware": text(raw.get("firmware")),
+        "capacity": number(raw.get("capacity")),
+        "at": at,
+        "failing_since": number(raw.get("failing_since")),
+        "readable": bool(raw.get("readable")),
+        "smart": numbers(raw["smart"]),
+        "thresholds": numbers(raw.get("thresholds")),
+        "heat_margin": margin if isinstance(margin, int | float) else 10,
+        "throttling": {
+            "kind": text(throttling.get("kind")),
+            "detail": text(throttling.get("detail")),
+        }
+        if isinstance(throttling, dict)
+        else None,
+        "errors": [numbers(e) for e in errors if isinstance(e, dict)]
+        if isinstance(errors, list)
+        else [],
+    }
+
+
+def read_status(directory: Path) -> dict[str, Status]:
     """The latest status file of every drive, by its name (nvme0, …)."""
     drives = {}
     for path in sorted(directory.glob("nvme*.json")):
         try:
-            status = json.loads(path.read_text())
+            status = status_of(json.loads(path.read_text()))
         except (OSError, ValueError):
             continue
-        if isinstance(status, dict) and isinstance(status.get("smart"), dict):
+        if status is not None:
             drives[path.stem] = status
     return drives
 
 
-def celsius(kelvin) -> int | None:
-    return kelvin - KELVIN if isinstance(kelvin, (int, float)) and kelvin > 0 else None
+def celsius(kelvin: float | None) -> float | None:
+    return kelvin - KELVIN if kelvin is not None and kelvin > 0 else None
 
 
 def local_day(epoch: float) -> str:
@@ -450,7 +525,7 @@ def is_day(value: str) -> bool:
     return len(value) == 10
 
 
-def valid_entry(entry) -> tuple[dict | None, int]:
+def valid_entry(entry: object) -> tuple[Entry | None, int]:
     """The parts of a stored history entry that have the expected form, and
     how many parts were left out. A file cut short or edited by hand must not
     stop the history from growing."""
@@ -480,13 +555,18 @@ def valid_entry(entry) -> tuple[dict | None, int]:
     return {"hours": hours, "days": days}, lost
 
 
+def keep_newest[V](kept: dict[str, V], count: int) -> None:
+    for old in sorted(kept)[:-count]:
+        del kept[old]
+
+
 class History:
     """Per drive: the lowest and highest temperature of every hour, and the
     counters as they stood at the end of every day."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self.data: dict[str, dict] = {}
+        self.data: dict[str, Entry] = {}
         self._saved = 0.0
         try:
             stored = json.loads(path.read_text())
@@ -506,9 +586,9 @@ class History:
                 path,
             )
 
-    def add(self, drive: str, status: dict) -> None:
+    def add(self, drive: str, status: Status) -> None:
         """Takes one reading; readings of an unreadable drive are left out."""
-        if not status.get("readable"):
+        if not status["readable"]:
             return
         smart, at = status["smart"], status["at"]
         entry = self.data.setdefault(drive, {"hours": {}, "days": {}})
@@ -518,11 +598,10 @@ class History:
             low, high = entry["hours"].get(hour, (temp, temp))
             entry["hours"][hour] = [min(low, temp), max(high, temp)]
         entry["days"][local_day(at)] = {
-            key: smart[key] for key in DAY_KEYS if isinstance(smart.get(key), int)
+            key: n for key, n in smart.items() if key in DAY_KEYS and isinstance(n, int)
         }
-        for key, keep in (("hours", HOURS_KEPT), ("days", DAYS_KEPT)):
-            for old in sorted(entry[key])[:-keep]:
-                del entry[key][old]
+        keep_newest(entry["hours"], HOURS_KEPT)
+        keep_newest(entry["days"], DAYS_KEPT)
 
     def save(self, now: float) -> None:
         tmp = self.path.with_suffix(".tmp")
@@ -538,10 +617,10 @@ class History:
             self.save(now)
 
 
-def problems(status: dict) -> list[tuple[str, tuple]]:
+def problems(status: Status) -> list[tuple[str, tuple[float | str, ...]]]:
     """The same rule as the Drive problem sensor, as text keys and values."""
     s = status["smart"]
-    found: list[tuple[str, tuple]] = []
+    found: list[tuple[str, tuple[float | str, ...]]] = []
     if s.get("critical_warning"):
         found.append(("warning", (s["critical_warning"],)))
     if s.get("media_errors"):
@@ -554,9 +633,9 @@ def problems(status: dict) -> list[tuple[str, tuple]]:
         found.append(("spare", (s["avail_spare"], s["spare_thresh"])))
     if (s.get("percent_used") or 0) >= 100:
         found.append(("worn", (s["percent_used"],)))
-    throttling = status.get("throttling") or {}
-    if throttling.get("kind") == "heat":
-        found.append(("heat", (throttling.get("detail", ""),)))
+    throttling = status["throttling"]
+    if throttling and throttling["kind"] == "heat":
+        found.append(("heat", (throttling["detail"],)))
     return found
 
 
@@ -577,12 +656,17 @@ def version() -> str:
 class State:
     """The status files as last read, and the history built from them."""
 
-    def __init__(self, history: History, directory: Path = STATUS_DIR, clock=time.time) -> None:
+    def __init__(
+        self,
+        history: History,
+        directory: Path = STATUS_DIR,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
         self.history = history
         self.directory = directory
         self._clock = clock
         self.lock = threading.Lock()
-        self.drives: dict[str, dict] = {}
+        self.drives: dict[str, Status] = {}
         self.at = 0.0
         self._taken: dict[str, float] = {}
 
@@ -593,8 +677,8 @@ class State:
             self.drives, self.at = drives, now
             for drive, status in drives.items():
                 # Every reading once, also when the monitor stopped writing
-                if self._taken.get(drive) != status.get("at"):
-                    self._taken[drive] = status.get("at")
+                if self._taken.get(drive) != status["at"]:
+                    self._taken[drive] = status["at"]
                     self.history.add(drive, status)
             self.history.maybe_save(now)
 
@@ -639,7 +723,7 @@ class Format:
             text = text.replace(",", " ").replace(".", ",").replace(" ", ".")
         return text
 
-    def int(self, value: int) -> str:
+    def int(self, value: float) -> str:
         text = f"{value:,}"
         return text.replace(",", ".") if self.lang == "de" else text
 
@@ -678,12 +762,12 @@ class Format:
         _, m, d = iso.split("-")
         return f"{d}.{m}." if self.lang == "de" else f"{m}-{d}"
 
-    def temp(self, value) -> str:
+    def temp(self, value: float | None) -> str:
         return self.t["unknown"] if value is None else f"{value} °C"
 
 
 # --- The page ------------------------------------------------------------------------------
-def esc(value) -> str:
+def esc(value: object) -> str:
     return html.escape(str(value), quote=True)
 
 
@@ -706,16 +790,16 @@ def sub(main: str, below: str) -> str:
 
 
 def warning_bits(f: Format, value: int) -> str:
-    bits = [f.t["bits"][name] for i, name in enumerate(WARNING_BITS) if value >> i & 1]
+    bits = [f.t[f"bit_{name}"] for i, name in enumerate(WARNING_BITS) if value >> i & 1]
     return ", ".join(bits) or f"0x{value:02x}"
 
 
-def status_card(f: Format, status: dict, now: float, every: int) -> str:
+def status_card(f: Format, status: Status, now: float, every: int) -> str:
     t = f.t
     found = problems(status)
     if found:
         texts = [
-            t["reasons"][key].format(*(warning_bits(f, v[0]),) if key == "warning" else v)
+            t[f"reason_{key}"].format(*(warning_bits(f, int(v[0])),) if key == "warning" else v)
             for key, v in found
         ]
         state = (
@@ -727,8 +811,8 @@ def status_card(f: Format, status: dict, now: float, every: int) -> str:
     else:
         # Never read: nothing is known about its health
         state = ""
-    if not status.get("readable"):
-        since = f.when(status.get("failing_since") or status["at"])
+    if not status["readable"]:
+        since = f.when(status["failing_since"] or status["at"])
         text = t["unreadable" if status["smart"] else "never_read"].format(since)
         state += f'<div class="state bad">{icon("alert")}{esc(text)}</div>'
     # Apart from the above: the monitor writes the file every round, readable or not
@@ -736,10 +820,10 @@ def status_card(f: Format, status: dict, now: float, every: int) -> str:
         state += f'<div class="state bad">{icon("alert")}{esc(t["stale"].format(f.duration(now - status["at"])))}</div>'
     s = status["smart"]
     rows = [
-        (t["model"], esc(status.get("model") or t["unknown"])),
-        (t["firmware"], esc(status.get("firmware") or t["unknown"])),
+        (t["model"], esc(status["model"] or t["unknown"])),
+        (t["firmware"], esc(status["firmware"] or t["unknown"])),
     ]
-    if status.get("capacity"):
+    if status["capacity"]:
         rows.append((t["capacity"], esc(f.size(status["capacity"]))))
     if s.get("power_on_hours") is not None:
         rows.append((t["power_on"], esc(f.duration(s["power_on_hours"] * 3600))))
@@ -764,7 +848,7 @@ def status_card(f: Format, status: dict, now: float, every: int) -> str:
     return card(t["drive"], state + kv(rows))
 
 
-def health_card(f: Format, status: dict) -> str:
+def health_card(f: Format, status: Status) -> str:
     t, s = f.t, status["smart"]
     rows = []
     if s.get("percent_used") is not None:
@@ -783,7 +867,7 @@ def health_card(f: Format, status: dict) -> str:
             rows.append((t[key], esc(f.int(s[field]))))
     if s.get("unsafe_shutdowns") is not None:
         rows.append((t["unsafe"], sub(esc(f.int(s["unsafe_shutdowns"])), t["unsafe_sub"])))
-    warning = s.get("critical_warning") or 0
+    warning = int(s.get("critical_warning") or 0)
     rows.append(
         (
             t["critical"],
@@ -795,8 +879,8 @@ def health_card(f: Format, status: dict) -> str:
     return card(t["health"], kv(rows))
 
 
-def temperature_card(f: Format, status: dict) -> str:
-    t, s, th = f.t, status["smart"], status.get("thresholds") or {}
+def temperature_card(f: Format, status: Status) -> str:
+    t, s, th = f.t, status["smart"], status["thresholds"]
     rows = [(t["composite"], esc(f.temp(celsius(s.get("temperature")))))]
     for i in range(1, 9):
         value = celsius(s.get(f"temperature_sensor_{i}"))
@@ -818,13 +902,13 @@ def temperature_card(f: Format, status: dict) -> str:
     return card(t["temperatures"], kv(rows))
 
 
-def throttling_card(f: Format, status: dict) -> str:
+def throttling_card(f: Format, status: Status) -> str:
     t, s = f.t, status["smart"]
-    throttling = status.get("throttling") or {}
-    if throttling.get("kind") == "heat":
-        state = f'<span class="bad">{esc(t["throttle_heat"].format(throttling.get("detail", "")))}</span>'
-    elif throttling.get("kind") == "counter":
-        state = esc(t["throttle_counter"].format(throttling.get("detail", "")))
+    throttling = status["throttling"]
+    if throttling and throttling["kind"] == "heat":
+        state = f'<span class="bad">{esc(t["throttle_heat"].format(throttling["detail"]))}</span>'
+    elif throttling and throttling["kind"] == "counter":
+        state = esc(t["throttle_counter"].format(throttling["detail"]))
     else:
         state = esc(t["throttle_none"])
     rows = [(t["throttle_state"], state)]
@@ -837,9 +921,7 @@ def throttling_card(f: Format, status: dict) -> str:
                     sub(esc(f.duration(total or 0)), t["transitions_sub"].format(f.int(count))),
                 )
             )
-    note = (
-        f'<div class="note">{esc(t["throttle_note"].format(status.get("heat_margin", 10)))}</div>'
-    )
+    note = f'<div class="note">{esc(t["throttle_note"].format(status["heat_margin"]))}</div>'
     return card(t["throttling"], kv(rows) + note)
 
 
@@ -868,8 +950,8 @@ def svg_chart(
     f: Format,
     body: str,
     y_ticks: list[float],
-    y_of,
-    y_label,
+    y_of: Callable[[float], float],
+    y_label: Callable[[float], str],
     x_labels: list[tuple[float, str]],
     title: str,
 ) -> str:
@@ -889,7 +971,7 @@ def svg_chart(
     )
 
 
-def temperature_chart(f: Format, hours: dict[str, list[int]], now: float) -> str:
+def temperature_chart(f: Format, hours: dict[str, list[float]], now: float) -> str:
     days = HOURS_KEPT // 24
     end = int(now) // 3600 * 3600 + 3600
     start = end - HOURS_KEPT * 3600
@@ -908,7 +990,8 @@ def temperature_chart(f: Format, hours: dict[str, list[int]], now: float) -> str
         return PAD_T + (high - value) / (high - low) * plot_h
 
     # The band runs through consecutive hours; a missing hour breaks it
-    runs, run = [], []
+    runs: list[list[tuple[int, list[float]]]] = []
+    run: list[tuple[int, list[float]]] = []
     for hour, value in points:
         if run and hour - run[-1][0] > 3600:
             runs.append(run)
@@ -960,7 +1043,7 @@ def spans(order: list[str]) -> list[tuple[str, str, str]]:
     ]
 
 
-def written_chart(f: Format, days: dict[str, dict]) -> str:
+def written_chart(f: Format, days: dict[str, dict[str, int]]) -> str:
     order = sorted(day for day in days if "data_units_written" in days[day])
     if len(order) < 2:
         return ""
@@ -1035,7 +1118,7 @@ def written_chart(f: Format, days: dict[str, dict]) -> str:
     return f"<h3>{esc(f.t['written_chart'].format(WRITTEN_DAYS))}</h3>{chart}{note}"
 
 
-def changes(days: dict[str, dict]) -> list[tuple[str, str, list[tuple[str, int, int]]]]:
+def changes(days: dict[str, dict[str, int]]) -> list[tuple[str, str, list[tuple[str, int, int]]]]:
     """Days on which a counter of trouble grew, newest first, as first and
     last day: after a gap in the readings the counter grew somewhen in it."""
     found = []
@@ -1050,9 +1133,9 @@ def changes(days: dict[str, dict]) -> list[tuple[str, str, list[tuple[str, int, 
     return found[::-1]
 
 
-def history_card(f: Format, entry: dict | None, now: float) -> str:
+def history_card(f: Format, entry: Entry | None, now: float) -> str:
     t = f.t
-    if not entry or not entry.get("days"):
+    if not entry or not entry["days"]:
         return card(t["history"], f'<p class="muted">{esc(t["history_empty"])}</p>')
     days = entry["days"]
     labels = {
@@ -1077,8 +1160,8 @@ def history_card(f: Format, entry: dict | None, now: float) -> str:
     return card(t["history"], written_chart(f, days) + table + note)
 
 
-def errors_card(f: Format, status: dict) -> str:
-    t, errors = f.t, status.get("errors") or []
+def errors_card(f: Format, status: Status) -> str:
+    t, errors = f.t, status["errors"]
     if not errors:
         return ""
     rows = "".join(
@@ -1086,7 +1169,6 @@ def errors_card(f: Format, status: dict) -> str:
         f'<td class="n">{esc(e.get("cmdid", ""))}</td><td class="n">0x{int(e.get("status_field", 0)):04x}</td>'
         f'<td class="n opt">{esc(e.get("lba", ""))}</td><td class="n opt">{esc(e.get("nsid", ""))}</td></tr>'
         for e in errors
-        if isinstance(e, dict)
     )
     head = (
         f'<thead><tr><th class="n">{esc(t["error_count"])}</th><th class="n">{esc(t["queue"])}</th>'
@@ -1114,7 +1196,7 @@ def tab_of(query: dict[str, list[str]]) -> str:
     return tab if tab in dict(TABS) else "overview"
 
 
-def tabs(t: dict, active: str) -> str:
+def tabs(t: dict[str, str], active: str) -> str:
     links = "".join(
         f'<a class="{"tab active" if tab == active else "tab"}" href="?tab={tab}"'
         f"{' aria-current="page"' if tab == active else ''}>{icon(tab)}<span>{esc(t[label])}</span></a>"
@@ -1125,15 +1207,15 @@ def tabs(t: dict, active: str) -> str:
 
 def drive_section(
     f: Format,
-    status: dict,
-    entry: dict | None,
+    status: Status,
+    entry: Entry | None,
     now: float,
     every: int,
     titled: bool,
     tab: str = "overview",
 ) -> str:
     """One drive in one view: the overview sums up, the other views hold the details."""
-    head = f"<h2>{esc(status.get('name') or status.get('drive'))}</h2>" if titled else ""
+    head = f"<h2>{esc(status['name'] or status['drive'])}</h2>" if titled else ""
     if tab == "overview" or not status["smart"]:
         # Never read since the app started: no values to show but its state
         return f'<section>{head}<div class="cards"><div>{status_card(f, status, now, every)}</div></div></section>'
@@ -1141,7 +1223,7 @@ def drive_section(
         errors = errors_card(f, status)
         body = f'<div class="cards"><div>{health_card(f, status)}</div>{f"<div>{errors}</div>" if errors else ""}</div>'
     elif tab == "temperature":
-        chart = temperature_chart(f, (entry or {}).get("hours", {}), now)
+        chart = temperature_chart(f, entry["hours"] if entry else {}, now)
         body = (
             f'<div class="cards"><div>{temperature_card(f, status)}</div><div>{throttling_card(f, status)}</div></div>'
             + (card(None, chart) if chart else "")
@@ -1229,7 +1311,7 @@ HEADERS = {
 }
 
 
-def handler(state: State, slug: str | None, allowed: set[str]):
+def handler(state: State, slug: str | None, allowed: set[str]) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         server_version = "nvme-web"
 
@@ -1252,7 +1334,9 @@ def handler(state: State, slug: str | None, allowed: set[str]):
                 )
                 self._send(200, "text/html; charset=utf-8", page.encode())
 
-        def _send(self, code: int, kind: str, body: bytes, extra: dict | None = None) -> None:
+        def _send(
+            self, code: int, kind: str, body: bytes, extra: dict[str, str] | None = None
+        ) -> None:
             self.send_response(code)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
@@ -1261,7 +1345,7 @@ def handler(state: State, slug: str | None, allowed: set[str]):
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, *args) -> None:  # no access log
+        def log_message(self, *args: object) -> None:  # no access log
             pass
 
     return Handler

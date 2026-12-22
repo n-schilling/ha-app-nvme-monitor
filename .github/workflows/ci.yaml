@@ -52,6 +52,8 @@ jobs:
           pip install -r requirements_test.txt
           ruff check .
           ruff format --check .
+      - name: Strict typing
+        run: mypy
       - name: Coverage
         # The web page's tests outside the image, measuring its Python code.
         # The coverage reached, rounded down; raised with it, never lowered

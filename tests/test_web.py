@@ -229,6 +229,34 @@ class Status(Fixture):
         (self.dir / "nvme2.json.tmp").write_text(json.dumps(status("nvme2")))
         self.assertEqual(self.state().drives, {})
 
+    def test_only_values_of_the_expected_type(self) -> None:
+        # No reading time: not a status file
+        self.write(status("nvme1", at=None))
+        self.write(
+            status(
+                model=None,
+                capacity="256 GB",
+                smart={"temperature": 314, "media_errors": "3", "percent_used": None},
+                thresholds={"warning_temp_c": 70, "critical_temp_c": None},
+                heat_margin=None,
+                throttling="heat",
+                errors=[{"error_count": 2, "lba": "x"}, "broken"],
+            )
+        )
+        drives = self.state().drives
+        self.assertEqual(list(drives), ["nvme0"])
+        drive = drives["nvme0"]
+        self.assertEqual((drive["model"], drive["capacity"]), ("", None))
+        self.assertEqual(drive["smart"], {"temperature": 314})
+        self.assertEqual(drive["thresholds"], {"warning_temp_c": 70})
+        self.assertEqual((drive["heat_margin"], drive["throttling"]), (10, None))
+        self.assertEqual(drive["errors"], [{"error_count": 2}])
+        self.write(status(smart="none"))
+        self.assertEqual(self.state().drives, {})
+        self.write(status(thresholds=None, errors=None))
+        drive = self.state().drives["nvme0"]
+        self.assertEqual((drive["thresholds"], drive["errors"]), ({}, []))
+
     def test_each_reading_counts_once(self) -> None:
         self.write(status(smart=smart(temperature=330)))
         state = self.state()
