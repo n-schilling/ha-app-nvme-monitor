@@ -42,7 +42,7 @@ jobs:
           shellcheck --shell=bash --severity=warning --external-sources
           nvme_monitor/rootfs/etc/s6-overlay/s6-rc.d/*/run
           nvme_monitor/rootfs/usr/local/lib/mqtt-device.sh
-          tests/test_*.sh tests/stubs/nvme tests/stubs/mosquitto_* scripts/*.sh
+          tests/test_*.sh tests/apparmor.sh tests/stubs/nvme tests/stubs/mosquitto_* scripts/*.sh
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
@@ -102,6 +102,12 @@ jobs:
           docker run --rm --network none
           -v "${PWD}/tests:/tests:ro" --entrypoint python3 nvme-monitor:test
           -m unittest discover -v -s /tests -p 'test_*.py'
+      - name: AppArmor profile
+        # The runner's kernel enforces AppArmor like Home Assistant OS: the
+        # app starts through its own init under its profile, with a broker
+        # and a stand-in for the Supervisor; the test also loads a copy of the
+        # profile without a needed rule and expects the app to fail under it
+        run: tests/apparmor.sh nvme-monitor:test eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
 
   broker:
     name: Against a real MQTT broker

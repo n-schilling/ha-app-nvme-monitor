@@ -4,7 +4,8 @@
 # ruff, the coverage of the
 # web page's Python code, the
 # image build with its tests (monitor, image, web page), the test against
-# a real MQTT broker and the Page check (scripts/screenshots.py through a
+# a real MQTT broker, the app under its AppArmor profile (where the kernel
+# has AppArmor; else without the profile) and the Page check (scripts/screenshots.py through a
 # made-up ingress, screenshots into a temporary folder, docs/screenshots stays
 # as it is). Keep the steps in step with .github/workflows/ci.yaml.
 #
@@ -62,7 +63,7 @@ version=$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' nvme_monitor/con
 no_pyc() { ! git ls-files | grep -E '(^|/)__pycache__/|\.pyc$'; }
 shell_scripts() {
     local files=(nvme_monitor/rootfs/etc/s6-overlay/s6-rc.d/*/run nvme_monitor/rootfs/usr/local/lib/mqtt-device.sh
-                 tests/test_*.sh tests/stubs/nvme tests/stubs/mosquitto_* scripts/*.sh)
+                 tests/test_*.sh tests/apparmor.sh tests/stubs/nvme tests/stubs/mosquitto_* scripts/*.sh)
     local args=(--shell=bash --severity=warning --external-sources)
     if command -v shellcheck > /dev/null; then
         shellcheck "${args[@]}" "${files[@]}"
@@ -129,6 +130,11 @@ if ${docker}; then
         run "Test the image" in_image bash /tests/test_image.sh
         run "Test the web page" in_image python3 -m unittest discover -s /tests -p 'test_*.py'
         run "Against a real MQTT broker" broker_test
+        if [[ "$(cat /sys/module/apparmor/parameters/enabled 2> /dev/null)" == Y ]] && command -v apparmor_parser > /dev/null; then
+            run "AppArmor profile" tests/apparmor.sh "${IMAGE}" "${BROKER}"
+        else
+            run "AppArmor profile (without the profile: no AppArmor here)" tests/apparmor.sh "${IMAGE}" "${BROKER}" --no-apparmor
+        fi
         if command -v uv > /dev/null; then
             run "Page" page_check
         else
