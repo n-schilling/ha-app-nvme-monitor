@@ -76,9 +76,9 @@ shell_scripts() {
 }
 ruff_check() {
     if command -v uvx > /dev/null; then
-        uvx "${RUFF}" check nvme_monitor/rootfs/usr/local/lib tests scripts
+        uvx "${RUFF}" check . && uvx "${RUFF}" format --check .
     else
-        ruff check nvme_monitor/rootfs/usr/local/lib tests scripts
+        ruff check . && ruff format --check .
     fi
 }
 # The same tests as in the image, here with Python 3.14 and coverage

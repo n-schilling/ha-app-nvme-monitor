@@ -24,26 +24,26 @@ only. The app's interval and version come in through the environment.
 from __future__ import annotations
 
 import base64
+from datetime import date, timedelta
 import functools
 import hashlib
 import html
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import itertools
 import json
 import logging
 import os
+from pathlib import Path
 import signal
 import socketserver
 import sys
 import threading
 import time
-from datetime import date, timedelta
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from urllib.parse import parse_qs
 
 LOGGER = logging.getLogger("nvme_web")
 
-PORT = 8099              # the Supervisor's default ingress port
+PORT = 8099  # the Supervisor's default ingress port
 # The Supervisor's ingress proxy; nothing else may talk to the page
 INGRESS_PEER = "172.30.32.2"
 STATUS_DIR = Path("/run/nvme-monitor")  # written by the monitor service
@@ -58,114 +58,217 @@ SHARED_SCRIPT = STYLESHEET.with_name("ha-lang.js")
 # Home Assistant's frame (narrow, the phone's insets, its own bar off on a
 # phone, the menu button), shared the same way; it runs right after ha-lang.js
 FRAME_SCRIPT = STYLESHEET.with_name("ha-frame.js")
-POLL = 15                # seconds between two reads of the status files
-REFRESH = 30             # seconds between two page updates in the browser
-SAVE_EVERY = 300         # at most one write of the history per 5 minutes
+POLL = 15  # seconds between two reads of the status files
+REFRESH = 30  # seconds between two page updates in the browser
+SAVE_EVERY = 300  # at most one write of the history per 5 minutes
 HOURS_KEPT = 30 * 24
 DAYS_KEPT = 366
-WRITTEN_DAYS = 90        # days in the data written chart
-CHANGES_SHOWN = 20       # rows in the list of days with grown counters
-UNIT = 512000            # bytes per data unit of the SMART log
+WRITTEN_DAYS = 90  # days in the data written chart
+CHANGES_SHOWN = 20  # rows in the list of days with grown counters
+UNIT = 512000  # bytes per data unit of the SMART log
 KELVIN = 273
 # Counters kept per day; the first four only grow when something went wrong
-DAY_KEYS = ("media_errors", "num_err_log_entries", "unsafe_shutdowns", "percent_used",
-            "data_units_written", "data_units_read", "power_on_hours")
+DAY_KEYS = (
+    "media_errors",
+    "num_err_log_entries",
+    "unsafe_shutdowns",
+    "percent_used",
+    "data_units_written",
+    "data_units_read",
+    "power_on_hours",
+)
 TROUBLE = DAY_KEYS[:4]
 # Bits of the critical warning field (NVMe base specification)
 WARNING_BITS = ("spare", "temperature", "reliability", "read_only", "backup", "pmr")
 
 TEXT = {
     "en": {
-        "menu": "Menu", "settings": "Settings", "refresh": "Refresh", "as_of": "As of {}",
-        "loading": "Waiting for the first reading …", "no_drive": "No readable NVMe drive.",
-        "healthy": "The drive is healthy", "problem": "The drive needs attention",
+        "menu": "Menu",
+        "settings": "Settings",
+        "refresh": "Refresh",
+        "as_of": "As of {}",
+        "loading": "Waiting for the first reading …",
+        "no_drive": "No readable NVMe drive.",
+        "healthy": "The drive is healthy",
+        "problem": "The drive needs attention",
         "unreadable": "SMART log not readable since {}; the values are from the last reading",
         "stale": "No reading for {}: the monitor does not run",
         "reasons": {
-            "warning": "Critical warning: {}", "media_errors": "{} media errors",
-            "spare": "Spare at {} %, threshold {} %", "worn": "Rated endurance used up ({} %)",
+            "warning": "Critical warning: {}",
+            "media_errors": "{} media errors",
+            "spare": "Spare at {} %, threshold {} %",
+            "worn": "Rated endurance used up ({} %)",
             "heat": "Thermal throttling, {}",
         },
-        "drive": "Drive", "model": "Model", "firmware": "Firmware", "capacity": "Capacity",
-        "power_on": "Powered on", "power_cycles": "Power cycles", "busy": "Controller busy",
-        "read": "Data read", "written": "Data written", "commands": "{} commands",
-        "health": "Health", "wear": "Wear", "wear_sub": "of the rated endurance",
-        "spare": "Available spare", "spare_sub": "threshold {} %", "media_errors": "Media errors",
-        "error_log": "Error log entries", "unsafe": "Unsafe shutdowns", "unsafe_sub": "power lost without a clean shutdown",
-        "critical": "Critical warning", "none": "None",
-        "bits": {"spare": "spare below threshold", "temperature": "temperature", "reliability": "reliability degraded",
-                 "read_only": "read only", "backup": "volatile memory backup failed", "pmr": "persistent memory read only"},
-        "temperatures": "Temperatures", "composite": "Composite", "sensor": "Sensor {}",
-        "warning_temp": "Warning temperature", "critical_temp": "Critical temperature",
-        "stage": "Throttling stage {}", "above_warning": "Time above warning temperature",
+        "drive": "Drive",
+        "model": "Model",
+        "firmware": "Firmware",
+        "capacity": "Capacity",
+        "power_on": "Powered on",
+        "power_cycles": "Power cycles",
+        "busy": "Controller busy",
+        "read": "Data read",
+        "written": "Data written",
+        "commands": "{} commands",
+        "health": "Health",
+        "wear": "Wear",
+        "wear_sub": "of the rated endurance",
+        "spare": "Available spare",
+        "spare_sub": "threshold {} %",
+        "media_errors": "Media errors",
+        "error_log": "Error log entries",
+        "unsafe": "Unsafe shutdowns",
+        "unsafe_sub": "power lost without a clean shutdown",
+        "critical": "Critical warning",
+        "none": "None",
+        "bits": {
+            "spare": "spare below threshold",
+            "temperature": "temperature",
+            "reliability": "reliability degraded",
+            "read_only": "read only",
+            "backup": "volatile memory backup failed",
+            "pmr": "persistent memory read only",
+        },
+        "temperatures": "Temperatures",
+        "composite": "Composite",
+        "sensor": "Sensor {}",
+        "warning_temp": "Warning temperature",
+        "critical_temp": "Critical temperature",
+        "stage": "Throttling stage {}",
+        "above_warning": "Time above warning temperature",
         "above_critical": "Time above critical temperature",
-        "throttling": "Thermal throttling", "throttle_state": "State", "throttle_heat": "Throttling: {}",
-        "throttle_counter": "Counters grow at {} °C without heat", "throttle_none": "No throttling",
-        "transitions": "Stage {}", "transitions_sub": "{} transitions",
+        "throttling": "Thermal throttling",
+        "throttle_state": "State",
+        "throttle_heat": "Throttling: {}",
+        "throttle_counter": "Counters grow at {} °C without heat",
+        "throttle_none": "No throttling",
+        "transitions": "Stage {}",
+        "transitions_sub": "{} transitions",
         "throttle_note": "The counters are the drive's own. Some firmware counts more than thermal throttling in them, "
-                         "so they grow at normal temperatures. Throttling counts only when the drive also shows heat: "
-                         "a temperature warning, time above its warning or critical temperature, or a composite "
-                         "temperature at most {} °C below its lowest threshold.",
-        "history": "History", "temp_chart": "Temperature, lowest and highest per hour, last {} days",
+        "so they grow at normal temperatures. Throttling counts only when the drive also shows heat: "
+        "a temperature warning, time above its warning or critical temperature, or a composite "
+        "temperature at most {} °C below its lowest threshold.",
+        "history": "History",
+        "temp_chart": "Temperature, lowest and highest per hour, last {} days",
         "written_chart": "Data written per day, last {} days",
         "changes": "Days on which a counter of trouble grew",
         "no_changes": "No counter of trouble grew since the history began.",
         "history_empty": "The history begins with the first reading and grows from there.",
-        "history_since": "History since {}.", "day": "Day", "change": "Change",
+        "history_since": "History since {}.",
+        "day": "Day",
+        "change": "Change",
         "gap": "{} – {} · {} in {} days, not read in between",
         "gap_note": "Lighter bars: days without a reading; what was written over them is spread evenly.",
         "never_read": "SMART log not readable since {}",
-        "errors": "Error log", "error_count": "Error", "queue": "Queue", "command": "Command",
-        "status_field": "Status", "lba": "LBA", "namespace": "Namespace",
-        "unknown": "–", "ago": "{} ago", "days": "d", "hours": "h", "minutes": "min", "seconds": "s",
-        "overview": "Overview", "tab_temperature": "Temperature",
+        "errors": "Error log",
+        "error_count": "Error",
+        "queue": "Queue",
+        "command": "Command",
+        "status_field": "Status",
+        "lba": "LBA",
+        "namespace": "Namespace",
+        "unknown": "–",
+        "ago": "{} ago",
+        "days": "d",
+        "hours": "h",
+        "minutes": "min",
+        "seconds": "s",
+        "overview": "Overview",
+        "tab_temperature": "Temperature",
     },
     "de": {
-        "menu": "Menü", "settings": "Einstellungen", "refresh": "Aktualisieren", "as_of": "Stand {}",
-        "loading": "Warte auf die erste Abfrage …", "no_drive": "Kein lesbares NVMe-Laufwerk.",
-        "healthy": "Das Laufwerk ist in Ordnung", "problem": "Das Laufwerk braucht Aufmerksamkeit",
+        "menu": "Menü",
+        "settings": "Einstellungen",
+        "refresh": "Aktualisieren",
+        "as_of": "Stand {}",
+        "loading": "Warte auf die erste Abfrage …",
+        "no_drive": "Kein lesbares NVMe-Laufwerk.",
+        "healthy": "Das Laufwerk ist in Ordnung",
+        "problem": "Das Laufwerk braucht Aufmerksamkeit",
         "unreadable": "SMART-Log seit {} nicht lesbar; die Werte stammen von der letzten Abfrage",
         "stale": "Seit {} keine Abfrage: Der Monitor läuft nicht",
         "reasons": {
-            "warning": "Kritische Warnung: {}", "media_errors": "{} Medienfehler",
-            "spare": "Reserve bei {} %, Schwelle {} %", "worn": "Nennlebensdauer aufgebraucht ({} %)",
+            "warning": "Kritische Warnung: {}",
+            "media_errors": "{} Medienfehler",
+            "spare": "Reserve bei {} %, Schwelle {} %",
+            "worn": "Nennlebensdauer aufgebraucht ({} %)",
             "heat": "Hitzedrosselung, {}",
         },
-        "drive": "Laufwerk", "model": "Modell", "firmware": "Firmware", "capacity": "Kapazität",
-        "power_on": "Eingeschaltet", "power_cycles": "Einschaltvorgänge", "busy": "Controller beschäftigt",
-        "read": "Gelesen", "written": "Geschrieben", "commands": "{} Befehle",
-        "health": "Gesundheit", "wear": "Abnutzung", "wear_sub": "der Nennlebensdauer",
-        "spare": "Reserve", "spare_sub": "Schwelle {} %", "media_errors": "Medienfehler",
-        "error_log": "Fehlerprotokoll-Einträge", "unsafe": "Unsaubere Abschaltungen",
+        "drive": "Laufwerk",
+        "model": "Modell",
+        "firmware": "Firmware",
+        "capacity": "Kapazität",
+        "power_on": "Eingeschaltet",
+        "power_cycles": "Einschaltvorgänge",
+        "busy": "Controller beschäftigt",
+        "read": "Gelesen",
+        "written": "Geschrieben",
+        "commands": "{} Befehle",
+        "health": "Gesundheit",
+        "wear": "Abnutzung",
+        "wear_sub": "der Nennlebensdauer",
+        "spare": "Reserve",
+        "spare_sub": "Schwelle {} %",
+        "media_errors": "Medienfehler",
+        "error_log": "Fehlerprotokoll-Einträge",
+        "unsafe": "Unsaubere Abschaltungen",
         "unsafe_sub": "Strom weg ohne sauberes Herunterfahren",
-        "critical": "Kritische Warnung", "none": "Keine",
-        "bits": {"spare": "Reserve unter Schwelle", "temperature": "Temperatur", "reliability": "Zuverlässigkeit gesunken",
-                 "read_only": "nur lesbar", "backup": "Sicherung des flüchtigen Speichers fehlgeschlagen",
-                 "pmr": "persistenter Speicher nur lesbar"},
-        "temperatures": "Temperaturen", "composite": "Gesamt", "sensor": "Sensor {}",
-        "warning_temp": "Warntemperatur", "critical_temp": "Kritische Temperatur",
-        "stage": "Drosselstufe {}", "above_warning": "Zeit über Warntemperatur",
+        "critical": "Kritische Warnung",
+        "none": "Keine",
+        "bits": {
+            "spare": "Reserve unter Schwelle",
+            "temperature": "Temperatur",
+            "reliability": "Zuverlässigkeit gesunken",
+            "read_only": "nur lesbar",
+            "backup": "Sicherung des flüchtigen Speichers fehlgeschlagen",
+            "pmr": "persistenter Speicher nur lesbar",
+        },
+        "temperatures": "Temperaturen",
+        "composite": "Gesamt",
+        "sensor": "Sensor {}",
+        "warning_temp": "Warntemperatur",
+        "critical_temp": "Kritische Temperatur",
+        "stage": "Drosselstufe {}",
+        "above_warning": "Zeit über Warntemperatur",
         "above_critical": "Zeit über kritischer Temperatur",
-        "throttling": "Hitzedrosselung", "throttle_state": "Zustand", "throttle_heat": "Drosselt: {}",
-        "throttle_counter": "Zähler steigen bei {} °C ohne Hitze", "throttle_none": "Keine Drosselung",
-        "transitions": "Stufe {}", "transitions_sub": "{} Übergänge",
+        "throttling": "Hitzedrosselung",
+        "throttle_state": "Zustand",
+        "throttle_heat": "Drosselt: {}",
+        "throttle_counter": "Zähler steigen bei {} °C ohne Hitze",
+        "throttle_none": "Keine Drosselung",
+        "transitions": "Stufe {}",
+        "transitions_sub": "{} Übergänge",
         "throttle_note": "Die Zähler führt das Laufwerk selbst. Manche Firmware zählt darin mehr als die Hitzedrosselung, "
-                         "sodass sie bei normalen Temperaturen steigen. Als Drosselung zählt es nur, wenn das Laufwerk "
-                         "auch Hitze zeigt: eine Temperaturwarnung, Zeit über Warn- oder kritischer Temperatur oder eine "
-                         "Gesamttemperatur höchstens {} °C unter seiner niedrigsten Schwelle.",
-        "history": "Verlauf", "temp_chart": "Temperatur, niedrigster und höchster Wert je Stunde, letzte {} Tage",
+        "sodass sie bei normalen Temperaturen steigen. Als Drosselung zählt es nur, wenn das Laufwerk "
+        "auch Hitze zeigt: eine Temperaturwarnung, Zeit über Warn- oder kritischer Temperatur oder eine "
+        "Gesamttemperatur höchstens {} °C unter seiner niedrigsten Schwelle.",
+        "history": "Verlauf",
+        "temp_chart": "Temperatur, niedrigster und höchster Wert je Stunde, letzte {} Tage",
         "written_chart": "Geschrieben pro Tag, letzte {} Tage",
         "changes": "Tage, an denen ein Störungszähler gestiegen ist",
         "no_changes": "Seit Beginn des Verlaufs ist kein Störungszähler gestiegen.",
         "history_empty": "Der Verlauf beginnt mit der ersten Abfrage und wächst ab dann.",
-        "history_since": "Verlauf seit {}.", "day": "Tag", "change": "Änderung",
+        "history_since": "Verlauf seit {}.",
+        "day": "Tag",
+        "change": "Änderung",
         "gap": "{} – {} · {} in {} Tagen, dazwischen nicht gelesen",
         "gap_note": "Hellere Balken: Tage ohne Abfrage; was in der Zeit geschrieben wurde, ist gleichmäßig verteilt.",
         "never_read": "SMART-Log seit {} nicht lesbar",
-        "errors": "Fehlerprotokoll", "error_count": "Fehler", "queue": "Queue", "command": "Befehl",
-        "status_field": "Status", "lba": "LBA", "namespace": "Namespace",
-        "unknown": "–", "ago": "vor {}", "days": "d", "hours": "h", "minutes": "min", "seconds": "s",
-        "overview": "Übersicht", "tab_temperature": "Temperatur",
+        "errors": "Fehlerprotokoll",
+        "error_count": "Fehler",
+        "queue": "Queue",
+        "command": "Befehl",
+        "status_field": "Status",
+        "lba": "LBA",
+        "namespace": "Namespace",
+        "unknown": "–",
+        "ago": "vor {}",
+        "days": "d",
+        "hours": "h",
+        "minutes": "min",
+        "seconds": "s",
+        "overview": "Übersicht",
+        "tab_temperature": "Temperatur",
     },
 }
 
@@ -185,7 +288,9 @@ ICONS = {
 
 
 def icon(name: str, cls: str = "") -> str:
-    return f'<svg class="{cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="{ICONS[name]}"/></svg>'
+    return (
+        f'<svg class="{cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="{ICONS[name]}"/></svg>'
+    )
 
 
 @functools.cache
@@ -234,12 +339,31 @@ svg.chart .hit:hover { fill: var(--ha-hover); }
 # Takes Home Assistant's theme from the page around the ingress frame (same
 # origin) and follows it; updates the page by itself and reloads it on the
 # refresh button
-THEME_VARS = ("primary-background-color", "secondary-background-color", "card-background-color",
-              "primary-text-color", "secondary-text-color", "divider-color", "primary-color", "text-primary-color",
-              "success-color", "warning-color", "error-color", "info-color", "disabled-text-color",
-              "sidebar-background-color", "sidebar-text-color", "sidebar-icon-color", "app-header-border-bottom",
-              "ha-card-border-radius", "ha-card-border-width", "ha-card-border-color", "ha-card-box-shadow",
-              "ha-font-family-body", "header-height")
+THEME_VARS = (
+    "primary-background-color",
+    "secondary-background-color",
+    "card-background-color",
+    "primary-text-color",
+    "secondary-text-color",
+    "divider-color",
+    "primary-color",
+    "text-primary-color",
+    "success-color",
+    "warning-color",
+    "error-color",
+    "info-color",
+    "disabled-text-color",
+    "sidebar-background-color",
+    "sidebar-text-color",
+    "sidebar-icon-color",
+    "app-header-border-bottom",
+    "ha-card-border-radius",
+    "ha-card-border-width",
+    "ha-card-border-color",
+    "ha-card-box-shadow",
+    "ha-font-family-body",
+    "header-height",
+)
 SCRIPT = """(() => {
   try {
     const outer = window.parent.document.documentElement;
@@ -330,15 +454,28 @@ def valid_entry(entry) -> tuple[dict | None, int]:
     """The parts of a stored history entry that have the expected form, and
     how many parts were left out. A file cut short or edited by hand must not
     stop the history from growing."""
-    if not (isinstance(entry, dict) and isinstance(entry.get("hours"), dict) and isinstance(entry.get("days"), dict)):
+    if not (
+        isinstance(entry, dict)
+        and isinstance(entry.get("hours"), dict)
+        and isinstance(entry.get("days"), dict)
+    ):
         return None, 1
-    hours = {hour: [low, high] for hour, value in entry["hours"].items()
-             if isinstance(hour, str) and hour.isdigit() and isinstance(value, list) and len(value) == 2
-             for low, high in [value]
-             if all(isinstance(x, int | float) and not isinstance(x, bool) for x in (low, high))}
-    days = {day: {key: n for key, n in value.items()
-                  if key in DAY_KEYS and isinstance(n, int) and not isinstance(n, bool)}
-            for day, value in entry["days"].items() if is_day(day) and isinstance(value, dict)}
+    hours = {
+        hour: [low, high]
+        for hour, value in entry["hours"].items()
+        if isinstance(hour, str) and hour.isdigit() and isinstance(value, list) and len(value) == 2
+        for low, high in [value]
+        if all(isinstance(x, int | float) and not isinstance(x, bool) for x in (low, high))
+    }
+    days = {
+        day: {
+            key: n
+            for key, n in value.items()
+            if key in DAY_KEYS and isinstance(n, int) and not isinstance(n, bool)
+        }
+        for day, value in entry["days"].items()
+        if is_day(day) and isinstance(value, dict)
+    }
     lost = len(entry["hours"]) - len(hours) + len(entry["days"]) - len(days)
     return {"hours": hours, "days": days}, lost
 
@@ -357,14 +494,17 @@ class History:
             return
         drives = stored.get("drives") if isinstance(stored, dict) else None
         dropped = 0
-        for drive, entry in (drives.items() if isinstance(drives, dict) else ()):
+        for drive, entry in drives.items() if isinstance(drives, dict) else ():
             clean, lost = valid_entry(entry)
             dropped += lost
             if clean is not None:
                 self.data[drive] = clean
         if dropped or not isinstance(drives, dict):
-            LOGGER.warning("Left out %s of the history in %s: not in the expected form",
-                           f"{dropped} entries" if isinstance(drives, dict) else "everything", path)
+            LOGGER.warning(
+                "Left out %s of the history in %s: not in the expected form",
+                f"{dropped} entries" if isinstance(drives, dict) else "everything",
+                path,
+            )
 
     def add(self, drive: str, status: dict) -> None:
         """Takes one reading; readings of an unreadable drive are left out."""
@@ -377,7 +517,9 @@ class History:
             hour = str(int(at) // 3600 * 3600)
             low, high = entry["hours"].get(hour, (temp, temp))
             entry["hours"][hour] = [min(low, temp), max(high, temp)]
-        entry["days"][local_day(at)] = {key: smart[key] for key in DAY_KEYS if isinstance(smart.get(key), int)}
+        entry["days"][local_day(at)] = {
+            key: smart[key] for key in DAY_KEYS if isinstance(smart.get(key), int)
+        }
         for key, keep in (("hours", HOURS_KEPT), ("days", DAYS_KEPT)):
             for old in sorted(entry[key])[:-keep]:
                 del entry[key][old]
@@ -404,7 +546,11 @@ def problems(status: dict) -> list[tuple[str, tuple]]:
         found.append(("warning", (s["critical_warning"],)))
     if s.get("media_errors"):
         found.append(("media_errors", (s["media_errors"],)))
-    if s.get("avail_spare") is not None and s.get("spare_thresh") is not None and s["avail_spare"] <= s["spare_thresh"]:
+    if (
+        s.get("avail_spare") is not None
+        and s.get("spare_thresh") is not None
+        and s["avail_spare"] <= s["spare_thresh"]
+    ):
         found.append(("spare", (s["avail_spare"], s["spare_thresh"])))
     if (s.get("percent_used") or 0) >= 100:
         found.append(("worn", (s["percent_used"],)))
@@ -456,7 +602,7 @@ class State:
         while True:
             try:
                 self.refresh()
-            except Exception:  # noqa: BLE001 (the loop must keep going)
+            except Exception:  # the loop must keep going
                 LOGGER.exception("Reading the status files failed")
             time.sleep(POLL)
 
@@ -520,7 +666,9 @@ class Format:
         return f"{d} {t['days']} {h} {t['hours']}" if h else f"{d} {t['days']}"
 
     def when(self, epoch: float) -> str:
-        return time.strftime("%d.%m.%Y %H:%M" if self.lang == "de" else "%Y-%m-%d %H:%M", time.localtime(epoch))
+        return time.strftime(
+            "%d.%m.%Y %H:%M" if self.lang == "de" else "%Y-%m-%d %H:%M", time.localtime(epoch)
+        )
 
     def day(self, iso: str) -> str:
         y, m, d = iso.split("-")
@@ -540,7 +688,11 @@ def esc(value) -> str:
 
 
 def kv(rows: list[tuple[str, str]]) -> str:
-    return '<table class="kv">' + "".join(f"<tr><th>{esc(k)}</th><td>{v}</td></tr>" for k, v in rows) + "</table>"
+    return (
+        '<table class="kv">'
+        + "".join(f"<tr><th>{esc(k)}</th><td>{v}</td></tr>" for k, v in rows)
+        + "</table>"
+    )
 
 
 def card(title: str | None, content: str, padded: bool = True) -> str:
@@ -562,9 +714,14 @@ def status_card(f: Format, status: dict, now: float, every: int) -> str:
     t = f.t
     found = problems(status)
     if found:
-        texts = [t["reasons"][key].format(*(warning_bits(f, v[0]),) if key == "warning" else v) for key, v in found]
-        state = (f'<a class="state bad" href="?tab=health">{icon("alert")}{esc(t["problem"])}{icon("chevron", "go")}</a>'
-                 f'<ul class="reasons">{"".join(f"<li>{esc(x)}</li>" for x in texts)}</ul>')
+        texts = [
+            t["reasons"][key].format(*(warning_bits(f, v[0]),) if key == "warning" else v)
+            for key, v in found
+        ]
+        state = (
+            f'<a class="state bad" href="?tab=health">{icon("alert")}{esc(t["problem"])}{icon("chevron", "go")}</a>'
+            f'<ul class="reasons">{"".join(f"<li>{esc(x)}</li>" for x in texts)}</ul>'
+        )
     elif status["smart"]:
         state = f'<a class="state ok" href="?tab=health">{icon("ok")}{esc(t["healthy"])}{icon("chevron", "go")}</a>'
     else:
@@ -578,8 +735,10 @@ def status_card(f: Format, status: dict, now: float, every: int) -> str:
     if now - status["at"] > 3 * every:
         state += f'<div class="state bad">{icon("alert")}{esc(t["stale"].format(f.duration(now - status["at"])))}</div>'
     s = status["smart"]
-    rows = [(t["model"], esc(status.get("model") or t["unknown"])),
-            (t["firmware"], esc(status.get("firmware") or t["unknown"]))]
+    rows = [
+        (t["model"], esc(status.get("model") or t["unknown"])),
+        (t["firmware"], esc(status.get("firmware") or t["unknown"])),
+    ]
     if status.get("capacity"):
         rows.append((t["capacity"], esc(f.size(status["capacity"]))))
     if s.get("power_on_hours") is not None:
@@ -588,12 +747,20 @@ def status_card(f: Format, status: dict, now: float, every: int) -> str:
         rows.append((t["power_cycles"], esc(f.int(s["power_cycles"]))))
     if s.get("controller_busy_time") is not None:
         rows.append((t["busy"], esc(f.duration(s["controller_busy_time"] * 60))))
-    for key, units, commands in (("read", "data_units_read", "host_read_commands"),
-                                 ("written", "data_units_written", "host_write_commands")):
+    for key, units, commands in (
+        ("read", "data_units_read", "host_read_commands"),
+        ("written", "data_units_written", "host_write_commands"),
+    ):
         if s.get(units) is not None:
             value = esc(f.size(s[units] * UNIT))
-            rows.append((t[key], sub(value, t["commands"].format(f.int(s[commands])))
-                         if s.get(commands) is not None else value))
+            rows.append(
+                (
+                    t[key],
+                    sub(value, t["commands"].format(f.int(s[commands])))
+                    if s.get(commands) is not None
+                    else value,
+                )
+            )
     return card(t["drive"], state + kv(rows))
 
 
@@ -603,15 +770,28 @@ def health_card(f: Format, status: dict) -> str:
     if s.get("percent_used") is not None:
         rows.append((t["wear"], sub(esc(f"{s['percent_used']} %"), t["wear_sub"])))
     if s.get("avail_spare") is not None:
-        rows.append((t["spare"], sub(esc(f"{s['avail_spare']} %"), t["spare_sub"].format(s.get("spare_thresh", "–")))))
+        rows.append(
+            (
+                t["spare"],
+                sub(
+                    esc(f"{s['avail_spare']} %"), t["spare_sub"].format(s.get("spare_thresh", "–"))
+                ),
+            )
+        )
     for key, field in (("media_errors", "media_errors"), ("error_log", "num_err_log_entries")):
         if s.get(field) is not None:
             rows.append((t[key], esc(f.int(s[field]))))
     if s.get("unsafe_shutdowns") is not None:
         rows.append((t["unsafe"], sub(esc(f.int(s["unsafe_shutdowns"])), t["unsafe_sub"])))
     warning = s.get("critical_warning") or 0
-    rows.append((t["critical"], f'<span class="bad">{esc(warning_bits(f, warning))}</span>' if warning
-                 else esc(t["none"])))
+    rows.append(
+        (
+            t["critical"],
+            f'<span class="bad">{esc(warning_bits(f, warning))}</span>'
+            if warning
+            else esc(t["none"]),
+        )
+    )
     return card(t["health"], kv(rows))
 
 
@@ -629,7 +809,10 @@ def temperature_card(f: Format, status: dict) -> str:
         if th.get(f"throttle_stage{stage}_c") is not None:
             rows.append((t["stage"].format(stage), esc(f.temp(th[f"throttle_stage{stage}_c"]))))
     # Both in minutes
-    for key, field in (("above_warning", "warning_temp_time"), ("above_critical", "critical_comp_time")):
+    for key, field in (
+        ("above_warning", "warning_temp_time"),
+        ("above_critical", "critical_comp_time"),
+    ):
         if s.get(field) is not None:
             rows.append((t[key], esc(f.duration(s[field] * 60))))
     return card(t["temperatures"], kv(rows))
@@ -648,9 +831,15 @@ def throttling_card(f: Format, status: dict) -> str:
     for stage in (1, 2):
         count, total = s.get(f"thm_temp{stage}_trans_count"), s.get(f"thm_temp{stage}_total_time")
         if count is not None:
-            rows.append((t["transitions"].format(stage),
-                         sub(esc(f.duration(total or 0)), t["transitions_sub"].format(f.int(count)))))
-    note = f'<div class="note">{esc(t["throttle_note"].format(status.get("heat_margin", 10)))}</div>'
+            rows.append(
+                (
+                    t["transitions"].format(stage),
+                    sub(esc(f.duration(total or 0)), t["transitions_sub"].format(f.int(count))),
+                )
+            )
+    note = (
+        f'<div class="note">{esc(t["throttle_note"].format(status.get("heat_margin", 10)))}</div>'
+    )
     return card(t["throttling"], kv(rows) + note)
 
 
@@ -664,8 +853,9 @@ def ticks(low: float, high: float, count: int = 4) -> list[float]:
     span = max(high - low, 1e-9)
     raw = span / count
     # The round step closest to the raw one, by ratio
-    step = min((m * 10 ** e for e in range(-3, 16) for m in (1, 2, 5)),
-               key=lambda s: max(s / raw, raw / s))
+    step = min(
+        (m * 10**e for e in range(-3, 16) for m in (1, 2, 5)), key=lambda s: max(s / raw, raw / s)
+    )
     first = -(-low // step) * step
     values, v = [], first
     while v <= high + 1e-9:
@@ -674,16 +864,29 @@ def ticks(low: float, high: float, count: int = 4) -> list[float]:
     return values
 
 
-def svg_chart(f: Format, body: str, y_ticks: list[float], y_of, y_label, x_labels: list[tuple[float, str]],
-              title: str) -> str:
-    grid = "".join(f'<line class="grid" x1="{PAD_L}" x2="{CHART_W - PAD_R}" y1="{y_of(v):.1f}" y2="{y_of(v):.1f}"/>'
-                   f'<text class="axis" x="{PAD_L - 6}" y="{y_of(v) + 4:.1f}" text-anchor="end">{esc(y_label(v))}</text>'
-                   for v in y_ticks)
-    xs = "".join(f'<text class="axis" x="{x:.1f}" y="{CHART_H - 6}" text-anchor="middle">{esc(text)}</text>'
-                 for x, text in x_labels)
+def svg_chart(
+    f: Format,
+    body: str,
+    y_ticks: list[float],
+    y_of,
+    y_label,
+    x_labels: list[tuple[float, str]],
+    title: str,
+) -> str:
+    grid = "".join(
+        f'<line class="grid" x1="{PAD_L}" x2="{CHART_W - PAD_R}" y1="{y_of(v):.1f}" y2="{y_of(v):.1f}"/>'
+        f'<text class="axis" x="{PAD_L - 6}" y="{y_of(v) + 4:.1f}" text-anchor="end">{esc(y_label(v))}</text>'
+        for v in y_ticks
+    )
+    xs = "".join(
+        f'<text class="axis" x="{x:.1f}" y="{CHART_H - 6}" text-anchor="middle">{esc(text)}</text>'
+        for x, text in x_labels
+    )
     # Scrolls sideways on a phone instead of shrinking the axis text
-    return (f'<div class="scroll"><svg class="chart" viewBox="0 0 {CHART_W} {CHART_H}" role="img"'
-            f' aria-label="{esc(title)}">{grid}{body}{xs}</svg></div>')
+    return (
+        f'<div class="scroll"><svg class="chart" viewBox="0 0 {CHART_W} {CHART_H}" role="img"'
+        f' aria-label="{esc(title)}">{grid}{body}{xs}</svg></div>'
+    )
 
 
 def temperature_chart(f: Format, hours: dict[str, list[int]], now: float) -> str:
@@ -714,21 +917,35 @@ def temperature_chart(f: Format, hours: dict[str, list[int]], now: float) -> str
     runs.append(run)
     paths = []
     for run in runs:
-        top = [(x_of(h), y_of(v[1])) for h, v in run] + [(x_of(run[-1][0]) + step, y_of(run[-1][1][1]))]
-        bottom = [(x_of(h), y_of(v[0])) for h, v in run] + [(x_of(run[-1][0]) + step, y_of(run[-1][1][0]))]
+        top = [(x_of(h), y_of(v[1])) for h, v in run] + [
+            (x_of(run[-1][0]) + step, y_of(run[-1][1][1]))
+        ]
+        bottom = [(x_of(h), y_of(v[0])) for h, v in run] + [
+            (x_of(run[-1][0]) + step, y_of(run[-1][1][0]))
+        ]
         # At least 2 px high, so a steady temperature still shows
         bottom = [(x, max(y, ty + 2)) for (x, y), (_, ty) in zip(bottom, top, strict=True)]
         d = "M" + " L".join(f"{x:.1f},{y:.1f}" for x, y in top + bottom[::-1]) + "Z"
         paths.append(f'<path class="band" d="{d}"/>')
-    hits = "".join(f'<rect class="hit" x="{x_of(h):.1f}" y="{PAD_T}" width="{max(step, 1):.2f}" height="{plot_h}">'
-                   f'<title>{esc(f.when(h))} · {v[0]}–{v[1]} °C</title></rect>' for h, v in points)
+    hits = "".join(
+        f'<rect class="hit" x="{x_of(h):.1f}" y="{PAD_T}" width="{max(step, 1):.2f}" height="{plot_h}">'
+        f"<title>{esc(f.when(h))} · {v[0]}–{v[1]} °C</title></rect>"
+        for h, v in points
+    )
     labels = []
     for i in range(0, days + 1, 7):
         hour = start + i * 86400
         labels.append((x_of(hour), f.short_day(local_day(hour))))
-    chart = svg_chart(f, "".join(paths) + hits, ticks(low, high), y_of, lambda v: f"{v:g} °C", labels,
-                      f.t["temp_chart"].format(days))
-    return f'<h3>{esc(f.t["temp_chart"].format(days))}</h3>{chart}'
+    chart = svg_chart(
+        f,
+        "".join(paths) + hits,
+        ticks(low, high),
+        y_of,
+        lambda v: f"{v:g} °C",
+        labels,
+        f.t["temp_chart"].format(days),
+    )
+    return f"<h3>{esc(f.t['temp_chart'].format(days))}</h3>{chart}"
 
 
 def spans(order: list[str]) -> list[tuple[str, str, str]]:
@@ -737,8 +954,10 @@ def spans(order: list[str]) -> list[tuple[str, str, str]]:
     first and last are the same day; after a gap (the app stopped, the host
     was off) the change belongs to all the days of the gap, not to the first
     day after it."""
-    return [((date.fromisoformat(before) + timedelta(days=1)).isoformat(), day, before)
-            for before, day in itertools.pairwise(order)]
+    return [
+        ((date.fromisoformat(before) + timedelta(days=1)).isoformat(), day, before)
+        for before, day in itertools.pairwise(order)
+    ]
 
 
 def written_chart(f: Format, days: dict[str, dict]) -> str:
@@ -755,7 +974,10 @@ def written_chart(f: Format, days: dict[str, dict]) -> str:
         for i in range(length):
             index = (date.fromisoformat(first) + timedelta(days=i) - start).days
             if 0 <= index < WRITTEN_DAYS:
-                slots[index] = (grown / length, (first, last, grown, length) if length > 1 else None)
+                slots[index] = (
+                    grown / length,
+                    (first, last, grown, length) if length > 1 else None,
+                )
     plot_w, plot_h = CHART_W - PAD_L - PAD_R, CHART_H - PAD_T - PAD_B
     slot = plot_w / WRITTEN_DAYS
     width = min(slot - 2, 24)
@@ -778,26 +1000,39 @@ def written_chart(f: Format, days: dict[str, dict]) -> str:
         y, base = y_of(value), PAD_T + plot_h
         r = min(4, width / 2, base - y)
         # Rounded at the data end, square at the baseline
-        d = (f"M{x:.1f},{base:.1f} V{y + r:.1f} Q{x:.1f},{y:.1f} {x + r:.1f},{y:.1f} H{x + width - r:.1f} "
-             f"Q{x + width:.1f},{y:.1f} {x + width:.1f},{y + r:.1f} V{base:.1f}Z")
+        d = (
+            f"M{x:.1f},{base:.1f} V{y + r:.1f} Q{x:.1f},{y:.1f} {x + r:.1f},{y:.1f} H{x + width - r:.1f} "
+            f"Q{x + width:.1f},{y:.1f} {x + width:.1f},{y + r:.1f} V{base:.1f}Z"
+        )
         if value > 0:
             bars.append(f'<path class="bar{" gap" if gap else ""}" d="{d}"/>')
-        title = (f.t["gap"].format(f.day(gap[0]), f.day(gap[1]), f.size(gap[2]), gap[3]) if gap
-                 else f"{f.day(day)} · {f.size(value)}")
-        bars.append(f'<rect class="hit" x="{PAD_L + index * slot:.1f}" y="{PAD_T}" width="{slot:.2f}" '
-                    f'height="{plot_h}"><title>{esc(title)}</title></rect>')
+        title = (
+            f.t["gap"].format(f.day(gap[0]), f.day(gap[1]), f.size(gap[2]), gap[3])
+            if gap
+            else f"{f.day(day)} · {f.size(value)}"
+        )
+        bars.append(
+            f'<rect class="hit" x="{PAD_L + index * slot:.1f}" y="{PAD_T}" width="{slot:.2f}" '
+            f'height="{plot_h}"><title>{esc(title)}</title></rect>'
+        )
     # One unit for the whole axis, decimals only where a tick needs them
-    unit, factor = next(((u, x) for u, x in (("TB", 1e12), ("GB", 1e9), ("MB", 1e6)) if top >= x), ("kB", 1e3))
+    unit, factor = next(
+        ((u, x) for u, x in (("TB", 1e12), ("GB", 1e9), ("MB", 1e6)) if top >= x), ("kB", 1e3)
+    )
     digits = 0 if all(float(v / factor).is_integer() for v in y_ticks) else 1
 
     def axis(v: float) -> str:
         return f"{f.dec(v / factor, digits)} {unit}" if v else "0"
 
-    chart = svg_chart(f, "".join(bars), y_ticks, y_of, axis, labels,
-                      f.t["written_chart"].format(WRITTEN_DAYS))
-    note = (f'<div class="note">{esc(f.t["gap_note"])}</div>'
-            if any(gap for _, gap in slots.values()) else "")
-    return f'<h3>{esc(f.t["written_chart"].format(WRITTEN_DAYS))}</h3>{chart}{note}'
+    chart = svg_chart(
+        f, "".join(bars), y_ticks, y_of, axis, labels, f.t["written_chart"].format(WRITTEN_DAYS)
+    )
+    note = (
+        f'<div class="note">{esc(f.t["gap_note"])}</div>'
+        if any(gap for _, gap in slots.values())
+        else ""
+    )
+    return f"<h3>{esc(f.t['written_chart'].format(WRITTEN_DAYS))}</h3>{chart}{note}"
 
 
 def changes(days: dict[str, dict]) -> list[tuple[str, str, list[tuple[str, int, int]]]]:
@@ -805,8 +1040,11 @@ def changes(days: dict[str, dict]) -> list[tuple[str, str, list[tuple[str, int, 
     last day: after a gap in the readings the counter grew somewhen in it."""
     found = []
     for first, day, before in spans(sorted(days)):
-        grown = [(key, days[before][key], days[day][key]) for key in TROUBLE
-                 if key in days[day] and key in days[before] and days[day][key] > days[before][key]]
+        grown = [
+            (key, days[before][key], days[day][key])
+            for key in TROUBLE
+            if key in days[day] and key in days[before] and days[day][key] > days[before][key]
+        ]
         if grown:
             found.append((first, day, grown))
     return found[::-1]
@@ -817,15 +1055,24 @@ def history_card(f: Format, entry: dict | None, now: float) -> str:
     if not entry or not entry.get("days"):
         return card(t["history"], f'<p class="muted">{esc(t["history_empty"])}</p>')
     days = entry["days"]
-    labels = {"media_errors": t["media_errors"], "num_err_log_entries": t["error_log"],
-              "unsafe_shutdowns": t["unsafe"], "percent_used": t["wear"]}
+    labels = {
+        "media_errors": t["media_errors"],
+        "num_err_log_entries": t["error_log"],
+        "unsafe_shutdowns": t["unsafe"],
+        "percent_used": t["wear"],
+    }
     rows = "".join(
         f'<tr><td class="nowrap">{esc(f.day(day) if first == day else f"{f.day(first)} – {f.day(day)}")}</td><td>'
-        + "<br>".join(esc(f"{labels[key]}: {f.int(old)} → {f.int(new)}") for key, old, new in grown) + "</td></tr>"
-        for first, day, grown in changes(days)[:CHANGES_SHOWN])
-    table = (f'<h3>{esc(t["changes"])}</h3><table class="list"><thead><tr><th>{esc(t["day"])}</th>'
-             f'<th>{esc(t["change"])}</th></tr></thead><tbody>{rows}</tbody></table>' if rows
-             else f'<h3>{esc(t["changes"])}</h3><p class="muted">{esc(t["no_changes"])}</p>')
+        + "<br>".join(esc(f"{labels[key]}: {f.int(old)} → {f.int(new)}") for key, old, new in grown)
+        + "</td></tr>"
+        for first, day, grown in changes(days)[:CHANGES_SHOWN]
+    )
+    table = (
+        f'<h3>{esc(t["changes"])}</h3><table class="list"><thead><tr><th>{esc(t["day"])}</th>'
+        f"<th>{esc(t['change'])}</th></tr></thead><tbody>{rows}</tbody></table>"
+        if rows
+        else f'<h3>{esc(t["changes"])}</h3><p class="muted">{esc(t["no_changes"])}</p>'
+    )
     note = f'<div class="note">{esc(t["history_since"].format(f.day(min(days))))}</div>'
     return card(t["history"], written_chart(f, days) + table + note)
 
@@ -834,19 +1081,32 @@ def errors_card(f: Format, status: dict) -> str:
     t, errors = f.t, status.get("errors") or []
     if not errors:
         return ""
-    rows = "".join(f'<tr><td class="n">{esc(f.int(e.get("error_count", 0)))}</td><td class="n">{esc(e.get("sqid", ""))}</td>'
-                   f'<td class="n">{esc(e.get("cmdid", ""))}</td><td class="n">0x{int(e.get("status_field", 0)):04x}</td>'
-                   f'<td class="n opt">{esc(e.get("lba", ""))}</td><td class="n opt">{esc(e.get("nsid", ""))}</td></tr>'
-                   for e in errors if isinstance(e, dict))
-    head = (f'<thead><tr><th class="n">{esc(t["error_count"])}</th><th class="n">{esc(t["queue"])}</th>'
-            f'<th class="n">{esc(t["command"])}</th><th class="n">{esc(t["status_field"])}</th>'
-            f'<th class="n opt">{esc(t["lba"])}</th><th class="n opt">{esc(t["namespace"])}</th></tr></thead>')
-    return card(t["errors"], f'<div class="scroll"><table class="list">{head}<tbody>{rows}</tbody></table></div>',
-                padded=False)
+    rows = "".join(
+        f'<tr><td class="n">{esc(f.int(e.get("error_count", 0)))}</td><td class="n">{esc(e.get("sqid", ""))}</td>'
+        f'<td class="n">{esc(e.get("cmdid", ""))}</td><td class="n">0x{int(e.get("status_field", 0)):04x}</td>'
+        f'<td class="n opt">{esc(e.get("lba", ""))}</td><td class="n opt">{esc(e.get("nsid", ""))}</td></tr>'
+        for e in errors
+        if isinstance(e, dict)
+    )
+    head = (
+        f'<thead><tr><th class="n">{esc(t["error_count"])}</th><th class="n">{esc(t["queue"])}</th>'
+        f'<th class="n">{esc(t["command"])}</th><th class="n">{esc(t["status_field"])}</th>'
+        f'<th class="n opt">{esc(t["lba"])}</th><th class="n opt">{esc(t["namespace"])}</th></tr></thead>'
+    )
+    return card(
+        t["errors"],
+        f'<div class="scroll"><table class="list">{head}<tbody>{rows}</tbody></table></div>',
+        padded=False,
+    )
 
 
 # The views of the page, each a tab in the header: (id, label)
-TABS = (("overview", "overview"), ("health", "health"), ("temperature", "tab_temperature"), ("history", "history"))
+TABS = (
+    ("overview", "overview"),
+    ("health", "health"),
+    ("temperature", "tab_temperature"),
+    ("history", "history"),
+)
 
 
 def tab_of(query: dict[str, list[str]]) -> str:
@@ -855,14 +1115,23 @@ def tab_of(query: dict[str, list[str]]) -> str:
 
 
 def tabs(t: dict, active: str) -> str:
-    links = "".join(f'<a class="{"tab active" if tab == active else "tab"}" href="?tab={tab}"'
-                    f'{' aria-current="page"' if tab == active else ""}>{icon(tab)}<span>{esc(t[label])}</span></a>'
-                    for tab, label in TABS)
+    links = "".join(
+        f'<a class="{"tab active" if tab == active else "tab"}" href="?tab={tab}"'
+        f"{' aria-current="page"' if tab == active else ''}>{icon(tab)}<span>{esc(t[label])}</span></a>"
+        for tab, label in TABS
+    )
     return f'<nav class="tabs">{links}</nav>'
 
 
-def drive_section(f: Format, status: dict, entry: dict | None, now: float, every: int, titled: bool,
-                  tab: str = "overview") -> str:
+def drive_section(
+    f: Format,
+    status: dict,
+    entry: dict | None,
+    now: float,
+    every: int,
+    titled: bool,
+    tab: str = "overview",
+) -> str:
     """One drive in one view: the overview sums up, the other views hold the details."""
     head = f"<h2>{esc(status.get('name') or status.get('drive'))}</h2>" if titled else ""
     if tab == "overview" or not status["smart"]:
@@ -873,15 +1142,23 @@ def drive_section(f: Format, status: dict, entry: dict | None, now: float, every
         body = f'<div class="cards"><div>{health_card(f, status)}</div>{f"<div>{errors}</div>" if errors else ""}</div>'
     elif tab == "temperature":
         chart = temperature_chart(f, (entry or {}).get("hours", {}), now)
-        body = (f'<div class="cards"><div>{temperature_card(f, status)}</div><div>{throttling_card(f, status)}</div></div>'
-                + (card(None, chart) if chart else ""))
+        body = (
+            f'<div class="cards"><div>{temperature_card(f, status)}</div><div>{throttling_card(f, status)}</div></div>'
+            + (card(None, chart) if chart else "")
+        )
     else:
         body = history_card(f, entry, now)
     return f"<section>{head}{body}</section>"
 
 
-def render(state: State, lang: str, slug: str | None, now: float | None = None, every: int | None = None,
-           tab: str = "overview") -> str:
+def render(
+    state: State,
+    lang: str,
+    slug: str | None,
+    now: float | None = None,
+    every: int | None = None,
+    tab: str = "overview",
+) -> str:
     f = Format(lang)
     t = f.t
     now = state._clock() if now is None else now
@@ -889,29 +1166,44 @@ def render(state: State, lang: str, slug: str | None, now: float | None = None, 
     with state.lock:
         drives = dict(state.drives)
         if drives:
-            body = "".join(drive_section(f, status, state.history.data.get(drive), now, every, len(drives) > 1, tab)
-                           for drive, status in drives.items())
+            body = "".join(
+                drive_section(
+                    f, status, state.history.data.get(drive), now, every, len(drives) > 1, tab
+                )
+                for drive, status in drives.items()
+            )
         else:
-            body = card(None, f'<p class="muted">{esc(t["loading"] if not state.at else t["no_drive"])}</p>')
+            body = card(
+                None, f'<p class="muted">{esc(t["loading"] if not state.at else t["no_drive"])}</p>'
+            )
     # The same header as every app's page, as Home Assistant's own pages: the
     # menu button (narrow only), the views (no icon and no visible name with
     # them), then stamp, refresh, settings
-    menu = (f'<a class="icon-button menu" href="" data-ha-menu role="button" title="{esc(t["menu"])}"'
-            f' aria-label="{esc(t["menu"])}">{icon("menu")}</a>')
+    menu = (
+        f'<a class="icon-button menu" href="" data-ha-menu role="button" title="{esc(t["menu"])}"'
+        f' aria-label="{esc(t["menu"])}">{icon("menu")}</a>'
+    )
     stamp = time.strftime("%H:%M:%S", time.localtime(now))
     actions = f'<span class="stamp opt">{esc(t["as_of"].format(stamp))}</span>'
-    actions += (f'<a href="" id="refresh" class="icon-button" title="{esc(t["refresh"])}" '
-                f'aria-label="{esc(t["refresh"])}" role="button">{icon("refresh")}</a>')
+    actions += (
+        f'<a href="" id="refresh" class="icon-button" title="{esc(t["refresh"])}" '
+        f'aria-label="{esc(t["refresh"])}" role="button">{icon("refresh")}</a>'
+    )
     # The settings are Home Assistant's own page, outside the ingress frame
-    actions += (f'<a href="/config/app/{esc(slug)}/config" target="_top" class="icon-button" '
-                f'title="{esc(t["settings"])}" aria-label="{esc(t["settings"])}">{icon("settings")}</a>'
-                if slug else "")
-    return (f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
-            f"<title>{esc(APP_NAME)}</title><style>{stylesheet()}</style><style>{APP_STYLE}</style><script>{SCRIPT}</script></head><body>"
-            f'<header>{menu}<h1 class="name">{esc(APP_NAME)}</h1>{tabs(t, tab)}<div class="actions">{actions}</div></header>'
-            f'<main>{body}</main><footer class="version">{esc(f"{APP_NAME} {version()}".strip())}</footer>'
-            "</body></html>")
+    actions += (
+        f'<a href="/config/app/{esc(slug)}/config" target="_top" class="icon-button" '
+        f'title="{esc(t["settings"])}" aria-label="{esc(t["settings"])}">{icon("settings")}</a>'
+        if slug
+        else ""
+    )
+    return (
+        f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
+        f"<title>{esc(APP_NAME)}</title><style>{stylesheet()}</style><style>{APP_STYLE}</style><script>{SCRIPT}</script></head><body>"
+        f'<header>{menu}<h1 class="name">{esc(APP_NAME)}</h1>{tabs(t, tab)}<div class="actions">{actions}</div></header>'
+        f'<main>{body}</main><footer class="version">{esc(f"{APP_NAME} {version()}".strip())}</footer>'
+        "</body></html>"
+    )
 
 
 # --- The server ------------------------------------------------------------------------------
@@ -932,8 +1224,8 @@ HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "same-origin",
     "Content-Security-Policy": f"default-src 'none'; style-src 'unsafe-inline'; script-src '{SCRIPT_HASH}'; "
-                               "connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; "
-                               "frame-ancestors 'self'",
+    "connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; "
+    "frame-ancestors 'self'",
 }
 
 
@@ -941,7 +1233,7 @@ def handler(state: State, slug: str | None, allowed: set[str]):
     class Handler(BaseHTTPRequestHandler):
         server_version = "nvme-web"
 
-        def do_GET(self) -> None:  # noqa: N802 (the standard library's name)
+        def do_GET(self) -> None:
             if allowed and self.client_address[0] not in allowed:
                 self._send(403, "text/plain", b"only through Home Assistant")
             elif self.path.split("?", 1)[0] == "/icon.png":
@@ -952,8 +1244,12 @@ def handler(state: State, slug: str | None, allowed: set[str]):
             elif self.path.split("?", 1)[0] != "/":
                 self._send(404, "text/plain", b"not found")
             else:
-                page = render(state, lang_of(self.headers.get("Cookie"), self.headers.get("Accept-Language")), slug,
-                              tab=tab_of(parse_qs(self.path.partition("?")[2])))
+                page = render(
+                    state,
+                    lang_of(self.headers.get("Cookie"), self.headers.get("Accept-Language")),
+                    slug,
+                    tab=tab_of(parse_qs(self.path.partition("?")[2])),
+                )
                 self._send(200, "text/html; charset=utf-8", page.encode())
 
         def _send(self, code: int, kind: str, body: bytes, extra: dict | None = None) -> None:
@@ -972,8 +1268,12 @@ def handler(state: State, slug: str | None, allowed: set[str]):
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s: %(message)s",
-                        datefmt="%H:%M:%S", stream=sys.stdout)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="[%(asctime)s] %(levelname)s: %(message)s",
+        datefmt="%H:%M:%S",
+        stream=sys.stdout,
+    )
     # The app's slug, e.g. a4b1f1df_nvme_monitor; the Supervisor names the container's host after it
     slug = os.environ.get("HOSTNAME", "").replace("-", "_") or None
     state = State(History(HISTORY))

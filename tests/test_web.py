@@ -8,6 +8,7 @@ import base64
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import sys
 import tempfile
@@ -16,19 +17,23 @@ import time
 import unittest
 import unittest.mock
 import urllib.error
-import urllib.request
-from pathlib import Path
 from urllib.parse import parse_qs
+import urllib.request
 
 TESTS = Path(__file__).resolve().parent
 sys.path[:0] = ["/usr/local/lib", str(TESTS.parent / "nvme_monitor/rootfs/usr/local/lib")]
 
-import nvme_web as w  # noqa: E402
+import nvme_web as w
 
 NOW = 1_800_000_000.0
 HOUR = 3600
 DAY = 86400
-THRESHOLDS = {"warning_temp_c": 70, "critical_temp_c": 85, "throttle_stage1_c": 78, "throttle_stage2_c": 83}
+THRESHOLDS = {
+    "warning_temp_c": 70,
+    "critical_temp_c": 85,
+    "throttle_stage1_c": 78,
+    "throttle_stage2_c": 83,
+}
 
 
 def smart(name: str = "smart-log.json", **changes) -> dict:
@@ -36,9 +41,22 @@ def smart(name: str = "smart-log.json", **changes) -> dict:
 
 
 def status(drive: str = "nvme0", at: float = NOW, readable: bool = True, **changes) -> dict:
-    return {"drive": drive, "name": "Host NVMe", "model": "Patriot M.2 P300 256GB", "firmware": "H240220a",
-            "capacity": 256060514304, "at": at, "readable": readable, "smart": smart(), "thresholds": THRESHOLDS,
-            "heat_margin": 10, "throttling": None, "reasons": [], "errors": [], **changes}
+    return {
+        "drive": drive,
+        "name": "Host NVMe",
+        "model": "Patriot M.2 P300 256GB",
+        "firmware": "H240220a",
+        "capacity": 256060514304,
+        "at": at,
+        "readable": readable,
+        "smart": smart(),
+        "thresholds": THRESHOLDS,
+        "heat_margin": 10,
+        "throttling": None,
+        "reasons": [],
+        "errors": [],
+        **changes,
+    }
 
 
 class Fixture(unittest.TestCase):
@@ -59,10 +77,14 @@ class Fixture(unittest.TestCase):
         state.refresh()
         return state
 
-    def page(self, state: w.State, lang: str = "en", now: float = NOW, tab: str | None = None) -> str:
+    def page(
+        self, state: w.State, lang: str = "en", now: float = NOW, tab: str | None = None
+    ) -> str:
         """One view; without tab every view one after the other, for what is somewhere on the page."""
         tabs = [tab] if tab else [t for t, _ in w.TABS]
-        return "".join(w.render(state, lang, "a4b1f1df_nvme_monitor", now=now, every=60, tab=t) for t in tabs)
+        return "".join(
+            w.render(state, lang, "a4b1f1df_nvme_monitor", now=now, every=60, tab=t) for t in tabs
+        )
 
 
 class Problems(unittest.TestCase):
@@ -77,8 +99,12 @@ class Problems(unittest.TestCase):
         self.assertEqual(dict(found)["spare"], (8, 10))
 
     def test_critical_warning_and_heat(self) -> None:
-        found = w.problems(status(smart=smart("smart-log-throttling.json"),
-                                  throttling={"kind": "heat", "detail": "the drive reports a temperature warning"}))
+        found = w.problems(
+            status(
+                smart=smart("smart-log-throttling.json"),
+                throttling={"kind": "heat", "detail": "the drive reports a temperature warning"},
+            )
+        )
         self.assertEqual([key for key, _ in found], ["warning", "heat"])
 
     def test_counters_without_heat_are_no_problem(self) -> None:
@@ -92,9 +118,16 @@ class History(Fixture):
     def test_lowest_and_highest_temperature_per_hour(self) -> None:
         h = w.History(self.path)
         hour = int(NOW) // HOUR * HOUR
-        for at, kelvin in ((hour + 10, 314), (hour + 600, 320), (hour + 1200, 312), (hour + HOUR, 316)):
+        for at, kelvin in (
+            (hour + 10, 314),
+            (hour + 600, 320),
+            (hour + 1200, 312),
+            (hour + HOUR, 316),
+        ):
             h.add("nvme0", status(at=at, smart=smart(temperature=kelvin)))
-        self.assertEqual(h.data["nvme0"]["hours"], {str(hour): [39, 47], str(hour + HOUR): [43, 43]})
+        self.assertEqual(
+            h.data["nvme0"]["hours"], {str(hour): [39, 47], str(hour + HOUR): [43, 43]}
+        )
 
     def test_counters_as_they_stood_at_the_end_of_the_day(self) -> None:
         h = w.History(self.path)
@@ -134,15 +167,34 @@ class History(Fixture):
 
     def test_entries_in_the_wrong_form_are_left_out(self) -> None:
         day = w.local_day(NOW)
-        self.path.write_text(json.dumps({"drives": {
-            "nvme0": {"hours": {"7200": [40, 44], "x": [1, 2], "3600": [1], "10800": ["a", 2]},
-                      "days": {day: {"media_errors": 1, "bogus": 2, "unsafe_shutdowns": "3"}, "never": {}, "2026-01-02": 5}},
-            "nvme1": {"hours": []},
-            "nvme2": "broken",
-        }}))
+        self.path.write_text(
+            json.dumps(
+                {
+                    "drives": {
+                        "nvme0": {
+                            "hours": {
+                                "7200": [40, 44],
+                                "x": [1, 2],
+                                "3600": [1],
+                                "10800": ["a", 2],
+                            },
+                            "days": {
+                                day: {"media_errors": 1, "bogus": 2, "unsafe_shutdowns": "3"},
+                                "never": {},
+                                "2026-01-02": 5,
+                            },
+                        },
+                        "nvme1": {"hours": []},
+                        "nvme2": "broken",
+                    }
+                }
+            )
+        )
         with self.assertLogs(w.LOGGER, "WARNING") as logs:
             h = w.History(self.path)
-        self.assertEqual(h.data, {"nvme0": {"hours": {"7200": [40, 44]}, "days": {day: {"media_errors": 1}}}})
+        self.assertEqual(
+            h.data, {"nvme0": {"hours": {"7200": [40, 44]}, "days": {day: {"media_errors": 1}}}}
+        )
         self.assertIn("Left out 7 entries", logs.output[0])
         # And it grows from there
         h.add("nvme0", status())
@@ -156,9 +208,13 @@ class History(Fixture):
         h.maybe_save(NOW)
         h.add("nvme0", status(at=NOW + 60, smart=smart(unsafe_shutdowns=99)))
         h.maybe_save(NOW + 60)
-        self.assertEqual(w.History(self.path).data["nvme0"]["days"][w.local_day(NOW)]["unsafe_shutdowns"], 61)
+        self.assertEqual(
+            w.History(self.path).data["nvme0"]["days"][w.local_day(NOW)]["unsafe_shutdowns"], 61
+        )
         h.maybe_save(NOW + w.SAVE_EVERY)
-        self.assertEqual(w.History(self.path).data["nvme0"]["days"][w.local_day(NOW)]["unsafe_shutdowns"], 99)
+        self.assertEqual(
+            w.History(self.path).data["nvme0"]["days"][w.local_day(NOW)]["unsafe_shutdowns"], 99
+        )
 
 
 class Status(Fixture):
@@ -188,8 +244,18 @@ class Page(Fixture):
         self.write(status())
         page = self.page(self.state())
         self.assertIn("The drive is healthy", page)
-        for text in ("Patriot M.2 P300 256GB", "256 GB", "3.35 TB", "61", "41 °C", "64 °C", "70 °C", "78 °C",
-                     "252,869 transitions", "3 h 30 min"):
+        for text in (
+            "Patriot M.2 P300 256GB",
+            "256 GB",
+            "3.35 TB",
+            "61",
+            "41 °C",
+            "64 °C",
+            "70 °C",
+            "78 °C",
+            "252,869 transitions",
+            "3 h 30 min",
+        ):
             self.assertIn(text, page)
         # One drive: no heading with its name
         self.assertNotIn("<h2>Host NVMe</h2>", page)
@@ -197,15 +263,26 @@ class Page(Fixture):
     def test_german(self) -> None:
         self.write(status())
         page = self.page(self.state(), "de")
-        for text in ('<html lang="de">', "Das Laufwerk ist in Ordnung", "3,35 TB", "252.869 Übergänge",
-                     "Unsaubere Abschaltungen", "Gesamt", "41 °C"):
+        for text in (
+            '<html lang="de">',
+            "Das Laufwerk ist in Ordnung",
+            "3,35 TB",
+            "252.869 Übergänge",
+            "Unsaubere Abschaltungen",
+            "Gesamt",
+            "41 °C",
+        ):
             self.assertIn(text, page)
 
     def test_problem_with_its_reasons(self) -> None:
         self.write(status(smart=smart("smart-log-worn.json")))
         page = self.page(self.state())
         self.assertIn("The drive needs attention", page)
-        for text in ("3 media errors", "Spare at 8 %, threshold 10 %", "Rated endurance used up (104 %)"):
+        for text in (
+            "3 media errors",
+            "Spare at 8 %, threshold 10 %",
+            "Rated endurance used up (104 %)",
+        ):
             self.assertIn(text, page)
 
     def test_critical_warning_bits_by_name(self) -> None:
@@ -222,9 +299,17 @@ class Page(Fixture):
         self.assertIn("höchstens 10 °C unter", page)
 
     def test_unreadable_drive(self) -> None:
-        errors = [{"error_count": 2, "sqid": 1, "cmdid": 12, "status_field": 8194, "lba": 4096, "nsid": 1}]
-        self.write(status(readable=False, failing_since=NOW - 3600, errors=errors,
-                          throttling={"kind": "counter", "detail": "41"}))
+        errors = [
+            {"error_count": 2, "sqid": 1, "cmdid": 12, "status_field": 8194, "lba": 4096, "nsid": 1}
+        ]
+        self.write(
+            status(
+                readable=False,
+                failing_since=NOW - 3600,
+                errors=errors,
+                throttling={"kind": "counter", "detail": "41"},
+            )
+        )
         page = self.page(self.state())
         self.assertIn("SMART log not readable since " + w.Format("en").when(NOW - 3600), page)
         # What the last reading found stays on the page
@@ -272,7 +357,9 @@ class Page(Fixture):
         self.assertNotIn("the monitor does not run", self.page(self.state()))
 
     def test_error_log(self) -> None:
-        errors = [{"error_count": 2, "sqid": 1, "cmdid": 12, "status_field": 8194, "lba": 4096, "nsid": 1}]
+        errors = [
+            {"error_count": 2, "sqid": 1, "cmdid": 12, "status_field": 8194, "lba": 4096, "nsid": 1}
+        ]
         self.write(status(errors=errors))
         page = self.page(self.state())
         self.assertIn("<h2>Error log</h2>", page)
@@ -301,7 +388,9 @@ class Page(Fixture):
 
     def test_settings_link_leaves_the_frame(self) -> None:
         self.write(status())
-        self.assertIn('href="/config/app/a4b1f1df_nvme_monitor/config" target="_top"', self.page(self.state()))
+        self.assertIn(
+            'href="/config/app/a4b1f1df_nvme_monitor/config" target="_top"', self.page(self.state())
+        )
         # Without a slug there is no settings button
         self.assertNotIn("/config/app/", w.render(self.state(), "en", None, now=NOW, every=60))
 
@@ -312,27 +401,40 @@ class Page(Fixture):
         stamp = time.strftime("%H:%M:%S", time.localtime(NOW))
         for lang, as_of in (("en", "As of"), ("de", "Stand")):
             page = self.page(state, lang)
-            header = page[page.index("<header>"):page.index("</header>")]
+            header = page[page.index("<header>") : page.index("</header>")]
             menu = "Menü" if lang == "de" else "Menu"
-            self.assertRegex(header, f'^<header><a class="icon-button menu" href="" data-ha-menu role="button"'
-                                     f' title="{menu}" aria-label="{menu}"><svg[^>]*><path d="{w.ICONS["menu"]}"/></svg></a>'
-                                     '<h1 class="name">NVMe Monitor</h1><nav class="tabs">')
+            self.assertRegex(
+                header,
+                f'^<header><a class="icon-button menu" href="" data-ha-menu role="button"'
+                f' title="{menu}" aria-label="{menu}"><svg[^>]*><path d="{w.ICONS["menu"]}"/></svg></a>'
+                '<h1 class="name">NVMe Monitor</h1><nav class="tabs">',
+            )
             self.assertNotIn("<img", header)
-            self.assertLess(header.index(f'<span class="stamp opt">{as_of} {stamp}</span>'), header.index('id="refresh"'))
+            self.assertLess(
+                header.index(f'<span class="stamp opt">{as_of} {stamp}</span>'),
+                header.index('id="refresh"'),
+            )
             self.assertLess(header.index('id="refresh"'), header.index('target="_top"'))
         self.assertIn("<title>NVMe Monitor</title>", page)
         # Up to the edges of a phone; ha.css keeps the header and the bar clear of the notch
-        self.assertIn('<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">', page)
+        self.assertIn(
+            '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">',
+            page,
+        )
 
 
 class Charts(Fixture):
-    def history(self, days: int, written_per_day: int = 2000, errors_on: int | None = None) -> w.State:
+    def history(
+        self, days: int, written_per_day: int = 2000, errors_on: int | None = None
+    ) -> w.State:
         state = self.state()
         for i in range(days):
             at = NOW - (days - 1 - i) * DAY
-            changes = {"data_units_written": 6_000_000 + i * written_per_day,
-                       "media_errors": 1 if errors_on is not None and i >= errors_on else 0,
-                       "temperature": 314 + i % 5}
+            changes = {
+                "data_units_written": 6_000_000 + i * written_per_day,
+                "media_errors": 1 if errors_on is not None and i >= errors_on else 0,
+                "temperature": 314 + i % 5,
+            }
             state.history.add("nvme0", status(at=at, smart=smart(**changes)))
         return state
 
@@ -373,8 +475,13 @@ class Charts(Fixture):
         state = self.state()
         for i in [*range(5), *range(10, 15)]:
             written = 6_000_000 + i * 2000 + (11718 if i >= 10 else 0)
-            state.history.add("nvme0", status(at=NOW - (14 - i) * DAY,
-                                              smart=smart(data_units_written=written, unsafe_shutdowns=61 + (i >= 10))))
+            state.history.add(
+                "nvme0",
+                status(
+                    at=NOW - (14 - i) * DAY,
+                    smart=smart(data_units_written=written, unsafe_shutdowns=61 + (i >= 10)),
+                ),
+            )
         page = self.page(state)
         f = w.Format("en")
         first, last = w.local_day(NOW - 9 * DAY), w.local_day(NOW - 4 * DAY)
@@ -401,11 +508,15 @@ class Views(Charts):
         state = self.state()
         for tab, _ in w.TABS:
             page = self.page(state, tab=tab)
-            header = page[page.index("<header>"):page.index("</header>")]
-            self.assertEqual(re.findall(r'<a class="tab(?: active)?" href="([^"]*)"', header),
-                             ["?tab=overview", "?tab=health", "?tab=temperature", "?tab=history"])
-            self.assertEqual(re.findall(r'<a class="tab active" href="([^"]*)" aria-current="page">', header),
-                             [f"?tab={tab}"])
+            header = page[page.index("<header>") : page.index("</header>")]
+            self.assertEqual(
+                re.findall(r'<a class="tab(?: active)?" href="([^"]*)"', header),
+                ["?tab=overview", "?tab=health", "?tab=temperature", "?tab=history"],
+            )
+            self.assertEqual(
+                re.findall(r'<a class="tab active" href="([^"]*)" aria-current="page">', header),
+                [f"?tab={tab}"],
+            )
         de = self.page(state, "de", tab="history")
         self.assertIn("<span>Übersicht</span>", de)
         self.assertIn("<span>Temperatur</span>", de)
@@ -480,14 +591,18 @@ class Server(Fixture):
 
     def get(self, url: str, method: str = "GET", **headers) -> tuple[int, str]:
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, method=method, headers=headers)) as answer:
+            with urllib.request.urlopen(
+                urllib.request.Request(url, method=method, headers=headers)
+            ) as answer:
                 return answer.status, answer.read().decode()
         except urllib.error.HTTPError as err:
             with err:
                 return err.code, err.read().decode()
 
     def test_only_the_ingress_proxy(self) -> None:
-        self.assertEqual(self.get(self.serve({w.INGRESS_PEER}) + "/"), (403, "only through Home Assistant"))
+        self.assertEqual(
+            self.get(self.serve({w.INGRESS_PEER}) + "/"), (403, "only through Home Assistant")
+        )
 
     def test_page_in_the_browsers_language(self) -> None:
         base = self.serve(set())
@@ -503,20 +618,27 @@ class Server(Fixture):
         overview = '<a class="tab active" href="?tab=overview" aria-current="page">'
         for path in ("/", "/?", "/?tab=overview", "/?tab=nothing"):
             self.assertIn(overview, self.get(base + path)[1], path)
-        self.assertIn('<a class="tab active" href="?tab=history" aria-current="page">',
-                      self.get(base + "/?tab=history")[1])
+        self.assertIn(
+            '<a class="tab active" href="?tab=history" aria-current="page">',
+            self.get(base + "/?tab=history")[1],
+        )
 
     def test_app_icon(self) -> None:
         # The store icon, copied into the image; the page links it relative to the ingress path
         # (in the image the checkout is not there; the image's copy is then the one to serve)
         repo = TESTS.parent / "nvme_monitor/icon.png"
         icon = repo.read_bytes() if repo.exists() else w.APP_ICON
-        self.assertTrue(icon and icon.startswith(b"\x89PNG"), "icon.png in the image or the checkout")
+        self.assertTrue(
+            icon and icon.startswith(b"\x89PNG"), "icon.png in the image or the checkout"
+        )
         base = self.serve(set())
         w.APP_ICON, saved = icon, w.APP_ICON
         try:
             with urllib.request.urlopen(base + "/icon.png") as answer:
-                self.assertEqual((answer.status, answer.headers["Content-Type"], answer.read()), (200, "image/png", icon))
+                self.assertEqual(
+                    (answer.status, answer.headers["Content-Type"], answer.read()),
+                    (200, "image/png", icon),
+                )
                 self.assertEqual(answer.headers["Cache-Control"], "max-age=86400")
             w.APP_ICON = None
             self.assertEqual(self.get(base + "/icon.png")[0], 404)
@@ -526,8 +648,14 @@ class Server(Fixture):
 
     def test_page_in_home_assistants_language(self) -> None:
         base = self.serve(set())
-        self.assertIn('<html lang="de">', self.get(base + "/", Cookie="ha_lang=de", **{"Accept-Language": "en"})[1])
-        self.assertIn('<html lang="en">', self.get(base + "/", Cookie="ha_lang=en", **{"Accept-Language": "de"})[1])
+        self.assertIn(
+            '<html lang="de">',
+            self.get(base + "/", Cookie="ha_lang=de", **{"Accept-Language": "en"})[1],
+        )
+        self.assertIn(
+            '<html lang="en">',
+            self.get(base + "/", Cookie="ha_lang=en", **{"Accept-Language": "de"})[1],
+        )
 
     def test_security_headers(self) -> None:
         # STANDARD.md §3: on every answer; the one inline script by its hash, never 'unsafe-inline'
@@ -539,11 +667,24 @@ class Server(Fixture):
                 answer = err
             with answer:
                 headers, page = answer.headers, answer.read().decode()
-            csp = {part.split()[0]: part.split()[1:] for part in headers["Content-Security-Policy"].split(";")}
-            self.assertEqual(csp, {
-                "default-src": ["'none'"], "style-src": ["'unsafe-inline'"], "script-src": [f"'{w.SCRIPT_HASH}'"],
-                "connect-src": ["'self'"], "img-src": ["'self'"], "base-uri": ["'none'"],
-                "form-action": ["'none'"], "frame-ancestors": ["'self'"]}, path)
+            csp = {
+                part.split()[0]: part.split()[1:]
+                for part in headers["Content-Security-Policy"].split(";")
+            }
+            self.assertEqual(
+                csp,
+                {
+                    "default-src": ["'none'"],
+                    "style-src": ["'unsafe-inline'"],
+                    "script-src": [f"'{w.SCRIPT_HASH}'"],
+                    "connect-src": ["'self'"],
+                    "img-src": ["'self'"],
+                    "base-uri": ["'none'"],
+                    "form-action": ["'none'"],
+                    "frame-ancestors": ["'self'"],
+                },
+                path,
+            )
             self.assertEqual(headers["X-Content-Type-Options"], "nosniff", path)
             self.assertEqual(headers["Referrer-Policy"], "same-origin", path)
             self.assertEqual(headers["Cache-Control"], "no-store", path)
@@ -571,27 +712,57 @@ class Usage(Fixture):
     """The counters nvme-cli reports beside the basic SMART fields."""
 
     def test_power_on_cycles_busy_and_time_above_the_thresholds(self) -> None:
-        self.write(status(smart=smart(power_on_hours=1234, power_cycles=1520, controller_busy_time=150,
-                                      warning_temp_time=1500, critical_comp_time=2880)))
+        self.write(
+            status(
+                smart=smart(
+                    power_on_hours=1234,
+                    power_cycles=1520,
+                    controller_busy_time=150,
+                    warning_temp_time=1500,
+                    critical_comp_time=2880,
+                )
+            )
+        )
         page = self.page(self.state(), tab="overview") + self.page(self.state(), tab="temperature")
-        for label, value in (("Powered on", "51 d 10 h"), ("Power cycles", "1,520"), ("Controller busy", "2 h 30 min"),
-                             ("Time above warning temperature", "1 d 1 h"),
-                             ("Time above critical temperature", "2 d")):
+        for label, value in (
+            ("Powered on", "51 d 10 h"),
+            ("Power cycles", "1,520"),
+            ("Controller busy", "2 h 30 min"),
+            ("Time above warning temperature", "1 d 1 h"),
+            ("Time above critical temperature", "2 d"),
+        ):
             self.assertRegex(page, re.escape(label) + r"<.*?>" + re.escape(value) + "<")
 
     def test_rows_only_for_what_the_drive_reports(self) -> None:
         self.write(status())
         page = self.page(self.state())
-        for label in ("Powered on", "Power cycles", "Controller busy", "Time above warning temperature"):
+        for label in (
+            "Powered on",
+            "Power cycles",
+            "Controller busy",
+            "Time above warning temperature",
+        ):
             self.assertNotIn(label, page)
 
 
 class Durations(unittest.TestCase):
     def test_two_units_at_most(self) -> None:
         f = w.Format("en")
-        self.assertEqual([f.duration(s) for s in (45, 12 * 60, 3 * HOUR, 3 * HOUR + 5 * 60, 2 * DAY, 2 * DAY + 4 * HOUR,
-                                                  2 * DAY + 4 * HOUR + 59 * 60)],
-                         ["45 s", "12 min", "3 h", "3 h 5 min", "2 d", "2 d 4 h", "2 d 4 h"])
+        self.assertEqual(
+            [
+                f.duration(s)
+                for s in (
+                    45,
+                    12 * 60,
+                    3 * HOUR,
+                    3 * HOUR + 5 * 60,
+                    2 * DAY,
+                    2 * DAY + 4 * HOUR,
+                    2 * DAY + 4 * HOUR + 59 * 60,
+                )
+            ],
+            ["45 s", "12 min", "3 h", "3 h 5 min", "2 d", "2 d 4 h", "2 d 4 h"],
+        )
 
 
 class SharedFiles(unittest.TestCase):
@@ -604,14 +775,18 @@ class SharedFiles(unittest.TestCase):
     def test_stylesheet_unreadable(self) -> None:
         w.stylesheet.cache_clear()
         self.addCleanup(w.stylesheet.cache_clear)
-        with unittest.mock.patch.object(w, "STYLESHEET", self.missing / "ha.css"), \
-                self.assertLogs(w.LOGGER, "WARNING") as logs:
+        with (
+            unittest.mock.patch.object(w, "STYLESHEET", self.missing / "ha.css"),
+            self.assertLogs(w.LOGGER, "WARNING") as logs,
+        ):
             self.assertEqual(w.stylesheet(), "")
         self.assertIn("Cannot read the stylesheet", logs.output[0])
 
     def test_shared_script_unreadable_leaves_the_other(self) -> None:
-        with unittest.mock.patch.object(w, "FRAME_SCRIPT", self.missing / "ha-frame.js"), \
-                self.assertLogs(w.LOGGER, "WARNING") as logs:
+        with (
+            unittest.mock.patch.object(w, "FRAME_SCRIPT", self.missing / "ha-frame.js"),
+            self.assertLogs(w.LOGGER, "WARNING") as logs,
+        ):
             self.assertEqual(w.shared_script(), w.SHARED_SCRIPT.read_text())
         self.assertIn("Cannot read the shared script ha-frame.js", logs.output[0])
 
@@ -638,9 +813,14 @@ class Loop(Fixture):
         class Stop(Exception):
             pass
 
-        with unittest.mock.patch.object(state, "refresh", side_effect=[OSError("gone"), None]) as refresh, \
-                unittest.mock.patch.object(w.time, "sleep", side_effect=[None, Stop]) as sleep, \
-                self.assertLogs(w.LOGGER, "ERROR") as logs, self.assertRaises(Stop):
+        with (
+            unittest.mock.patch.object(
+                state, "refresh", side_effect=[OSError("gone"), None]
+            ) as refresh,
+            unittest.mock.patch.object(w.time, "sleep", side_effect=[None, Stop]) as sleep,
+            self.assertLogs(w.LOGGER, "ERROR") as logs,
+            self.assertRaises(Stop),
+        ):
             state.run()
         self.assertEqual(refresh.call_count, 2)
         sleep.assert_called_with(w.POLL)
@@ -663,15 +843,20 @@ class Main(Fixture):
             server.server_close()
             raise SystemExit(0)  # as the TERM handler leaves
 
-        with unittest.mock.patch.multiple(w, PORT=0, HISTORY=self.path, handler=handler), \
-                unittest.mock.patch.dict(os.environ, {"HOSTNAME": "a4b1f1df-nvme-monitor"}), \
-                unittest.mock.patch.object(w.State, "run"), \
-                unittest.mock.patch.object(w.Server, "serve_forever", serve_forever), \
-                unittest.mock.patch.object(w.signal, "signal") as signal, \
-                unittest.mock.patch.object(w.logging, "basicConfig"), \
-                self.assertLogs(w.LOGGER, "INFO") as logs, self.assertRaises(SystemExit):
+        with (
+            unittest.mock.patch.multiple(w, PORT=0, HISTORY=self.path, handler=handler),
+            unittest.mock.patch.dict(os.environ, {"HOSTNAME": "a4b1f1df-nvme-monitor"}),
+            unittest.mock.patch.object(w.State, "run"),
+            unittest.mock.patch.object(w.Server, "serve_forever", serve_forever),
+            unittest.mock.patch.object(w.signal, "signal") as signal,
+            unittest.mock.patch.object(w.logging, "basicConfig"),
+            self.assertLogs(w.LOGGER, "INFO") as logs,
+            self.assertRaises(SystemExit),
+        ):
             w.main()
-        self.assertEqual((made["slug"], made["allowed"]), ("a4b1f1df_nvme_monitor", {w.INGRESS_PEER}))
+        self.assertEqual(
+            (made["slug"], made["allowed"]), ("a4b1f1df_nvme_monitor", {w.INGRESS_PEER})
+        )
         self.assertEqual(made["address"][0], "0.0.0.0")
         self.assertEqual(signal.call_args[0][0], w.signal.SIGTERM)
         self.assertIn("Web page on port 0 (ingress)", logs.output[0])
