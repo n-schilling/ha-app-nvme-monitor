@@ -519,10 +519,26 @@ def local_day(epoch: float) -> str:
 
 def is_day(value: str) -> bool:
     try:
-        date.fromisoformat(value)
-    except (TypeError, ValueError):
+        return date.fromisoformat(value).isoformat() == value
+    except ValueError:
         return False
-    return len(value) == 10
+
+
+def is_hour(value: str) -> bool:
+    """The start of an hour in seconds since the epoch, as local time can show it."""
+    return value.isascii() and value.isdigit() and len(value) <= 10
+
+
+def is_temperature(value: object) -> bool:
+    """In °C, within what the 16 bits of the SMART log hold; no NaN or infinity."""
+    return (
+        isinstance(value, int | float) and not isinstance(value, bool) and -KELVIN <= value < 65536
+    )
+
+
+def is_counter(value: object) -> bool:
+    """The SMART log's counters have 128 bits at most."""
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 2**128
 
 
 def valid_entry(entry: object) -> tuple[Entry | None, int]:
@@ -536,22 +552,20 @@ def valid_entry(entry: object) -> tuple[Entry | None, int]:
     ):
         return None, 1
     hours = {
-        hour: [low, high]
+        hour: value
         for hour, value in entry["hours"].items()
-        if isinstance(hour, str) and hour.isdigit() and isinstance(value, list) and len(value) == 2
-        for low, high in [value]
-        if all(isinstance(x, int | float) and not isinstance(x, bool) for x in (low, high))
+        if is_hour(hour)
+        and isinstance(value, list)
+        and len(value) == 2
+        and all(is_temperature(x) for x in value)
     }
     days = {
-        day: {
-            key: n
-            for key, n in value.items()
-            if key in DAY_KEYS and isinstance(n, int) and not isinstance(n, bool)
-        }
+        day: {key: n for key, n in value.items() if key in DAY_KEYS and is_counter(n)}
         for day, value in entry["days"].items()
         if is_day(day) and isinstance(value, dict)
     }
     lost = len(entry["hours"]) - len(hours) + len(entry["days"]) - len(days)
+    lost += sum(len(entry["days"][day]) - len(kept) for day, kept in days.items())
     return {"hours": hours, "days": days}, lost
 
 
@@ -568,23 +582,56 @@ class History:
         self.path = path
         self.data: dict[str, Entry] = {}
         self._saved = 0.0
+        # Set while the file on disk holds a history that must not be overwritten
+        self._locked = False
         try:
-            stored = json.loads(path.read_text())
-        except (OSError, ValueError):
+            lost = self._load(json.loads(path.read_text(encoding="utf-8")))
+        except FileNotFoundError:
+            return  # the first start
+        except OSError as err:
+            # Not damaged, only out of reach: it may be whole
+            self._locked = True
+            LOGGER.warning(
+                "Cannot read %s (%s); it stays as it is, and the history is not saved until"
+                " the app starts again and can read it",
+                path,
+                err,
+            )
             return
+        except (ValueError, RecursionError) as err:
+            damage = f"{err}; the history starts empty"
+        else:
+            if not lost:
+                return
+            damage = f"{lost} entries not in the expected form; going on with the others"
+        broken = path.with_name(path.name + ".broken")
+        try:
+            os.replace(path, broken)
+        except OSError as err:
+            self._locked = True
+            LOGGER.warning(
+                "%s is damaged (%s). It cannot be set aside as %s (%s), so the history is not saved",
+                path,
+                damage,
+                broken.name,
+                err,
+            )
+        else:
+            LOGGER.warning("%s is damaged (%s). It is kept as %s", path, damage, broken.name)
+
+    def _load(self, stored: object) -> int:
+        """Takes in the valid entries of a stored history; how many were left
+        out. ValueError when it is no history at all."""
         drives = stored.get("drives") if isinstance(stored, dict) else None
+        if not isinstance(drives, dict):
+            raise ValueError("no list of drives")
         dropped = 0
-        for drive, entry in drives.items() if isinstance(drives, dict) else ():
+        for drive, entry in drives.items():
             clean, lost = valid_entry(entry)
             dropped += lost
             if clean is not None:
                 self.data[drive] = clean
-        if dropped or not isinstance(drives, dict):
-            LOGGER.warning(
-                "Left out %s of the history in %s: not in the expected form",
-                f"{dropped} entries" if isinstance(drives, dict) else "everything",
-                path,
-            )
+        return dropped
 
     def add(self, drive: str, status: Status) -> None:
         """Takes one reading; readings of an unreadable drive are left out."""
@@ -604,6 +651,8 @@ class History:
         keep_newest(entry["days"], DAYS_KEPT)
 
     def save(self, now: float) -> None:
+        if self._locked:
+            return
         tmp = self.path.with_suffix(".tmp")
         try:
             tmp.write_text(json.dumps({"drives": self.data}, sort_keys=True))

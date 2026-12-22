@@ -5,6 +5,8 @@
 #   page as user nvmeweb without capabilities, the monitor as root
 # - the monitor reads a drive and sends the Drive problem sensor to a real
 #   MQTT broker; the page answers Home Assistant's ingress proxy
+# - the page's user sets a damaged history aside and saves a new one, also
+#   over files that belong to root
 # - a regular stop says offline
 # - the kernel logs no denial for the profile
 # Then a copy of the profile without one rule the app needs (reading
@@ -60,6 +62,11 @@ printf 'Patriot M.2 P300 256GB\n' > "${work}/sysfs/nvme0/model"
 printf 'H240220a\n' > "${work}/sysfs/nvme0/firmware_rev"
 : > "${work}/nvme0"
 echo '{"interval": 30, "discovery_prefix": "homeassistant", "log_level": "info"}' > "${work}/options.json"
+# A history cut short, next to one set aside before
+mkdir "${work}/web"
+printf '{"drives": {"nvme0": {"hou' > "${work}/web/history.json"
+echo older > "${work}/web/history.json.broken"
+chmod 644 "${work}/web/"*
 
 # The Supervisor's ingress proxy has a fixed address: a network around it
 # Fixed addresses in 172.30.32.0/24, the others from the upper half. Another
@@ -81,13 +88,17 @@ start_app() {
     local -a security=()
     [[ -n "${2:-}" ]] && security=(--security-opt "apparmor=$2")
     containers+=("$1")
-    docker run -d --name "$1" --network "${net}" --ip "${APP_IP}" --hostname a0d7b954-nvme-monitor \
+    docker create --name "$1" --network "${net}" --ip "${APP_IP}" --hostname a0d7b954-nvme-monitor \
         --cap-add SYS_ADMIN ${security[@]+"${security[@]}"} -v /data \
         -e SUPERVISOR_TOKEN=test -e NVME_SYSFS="${SHARE}/sysfs" -e FIXTURES="${SHARE}/fixtures" \
         -e SMART_LOG="${SHARE}/fixtures/smart-log.json" \
         -v "${here}/stubs/nvme:/usr/local/bin/nvme:ro" -v "${here}/fixtures:${SHARE}/fixtures:ro" \
         -v "${work}/sysfs:${SHARE}/sysfs:ro" -v "${work}/nvme0:/dev/nvme0" "${image}" > /dev/null
+    docker cp -q "${work}/web" "$1:/data/"
+    docker start "$1" > /dev/null
 }
+# A file of the app's /data, read from outside, so not under the profile
+data_file() { docker cp "${net}-app:/data/$1" - 2> /dev/null | tar -xO 2> /dev/null || true; }
 # As Home Assistant's ingress proxy and an MQTT client next to the app
 client() { docker run --rm --network "${net}" --ip "${INGRESS_IP}" --entrypoint bash "${image}" -c "$1"; }
 # The page's status code, waiting up to $1 seconds for an answer
@@ -150,6 +161,10 @@ echo '# A regular stop'
 docker stop -t 20 "${net}-app" > /dev/null
 avail=$(client 'mosquitto_sub -h broker -t nvme_monitor/availability --retained-only -W 2 -C 1 2> /dev/null' || true)
 [[ "${avail}" == offline ]] && ok 'offline after the stop' || fail "availability: '${avail}'"
+[[ "$(data_file web/history.json.broken)" == '{"drives": {"nvme0": {"hou' ]] \
+    && ok 'the damaged history is set aside' || fail 'the damaged history is not set aside'
+saved=$(data_file web/history.json | jq -c '.drives | keys' 2> /dev/null || true)
+[[ "${saved}" == '["nvme0"]' ]] && ok 'a new history is saved' || fail "new history: '${saved}'"
 
 if ${apparmor}; then
     found=$(denials nvme_monitor "${start}")

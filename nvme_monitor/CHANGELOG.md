@@ -2,6 +2,12 @@
 
 All notable changes to this app are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the app uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.6.2] - 2026-12-22
+
+### Fixed
+
+- A damaged history file of the web page was overwritten with the next save, and one that was no valid JSON even without a word in the log. It is now set aside as `history.json.broken` with a warning in the log, and the history goes on with the entries that are still valid. A history file that cannot be read at the moment is left as it is instead of being overwritten
+
 ## [3.6.1] - 2026-12-21
 
 ### Changed

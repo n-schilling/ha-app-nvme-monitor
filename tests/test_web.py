@@ -159,11 +159,68 @@ class History(Fixture):
         h.save(NOW)
         self.assertEqual(w.History(self.path).data, h.data)
 
-    def test_broken_store_starts_empty(self) -> None:
+    def broken(self) -> Path:
+        return self.path.with_name("history.json.broken")
+
+    def test_first_start_without_a_warning(self) -> None:
+        with self.assertNoLogs(w.LOGGER, "WARNING"):
+            self.assertEqual(w.History(self.path).data, {})
+        self.assertFalse(self.broken().exists())
+
+    def test_damaged_file_is_set_aside(self) -> None:
+        for content in (
+            b"",
+            b'{"drives": {"nvme0": {"hou',
+            b"\0" * 64,
+            b'{"drives": {"nvme\xff": {}}}',  # not UTF-8
+            b"[" * 200_000,
+            b"[]",
+            b"{}",
+            b'{"drives": null}',
+            b'{"drives": ["nvme0"]}',
+        ):
+            with self.subTest(content[:30]):
+                # One set aside before is replaced
+                self.broken().write_bytes(b"older")
+                self.path.write_bytes(content)
+                with self.assertLogs(w.LOGGER, "WARNING") as logs:
+                    h = w.History(self.path)
+                self.assertEqual(h.data, {})
+                self.assertEqual(len(logs.output), 1)
+                self.assertIn("It is kept as history.json.broken", logs.output[0])
+                h.add("nvme0", status())
+                h.save(NOW)
+                self.assertEqual(self.broken().read_bytes(), content)
+                # The next start is a normal one
+                with self.assertNoLogs(w.LOGGER, "WARNING"):
+                    self.assertEqual(w.History(self.path).data, h.data)
+
+    def test_unreadable_file_is_left_alone(self) -> None:
+        w.History(self.path).save(NOW)
+        stored = self.path.read_bytes()
+        with (
+            unittest.mock.patch.object(Path, "read_text", side_effect=PermissionError("denied")),
+            self.assertLogs(w.LOGGER, "WARNING") as logs,
+        ):
+            h = w.History(self.path)
+        self.assertIn("Cannot read", logs.output[0])
+        # The page shows the new readings, the file stays
+        h.add("nvme0", status())
+        h.maybe_save(NOW)
+        h.save(NOW)
+        self.assertIn("nvme0", h.data)
+        self.assertEqual(self.path.read_bytes(), stored)
+        self.assertFalse(self.broken().exists())
+
+    def test_damaged_file_that_cannot_be_set_aside_is_not_overwritten(self) -> None:
         self.path.write_text("{")
-        self.assertEqual(w.History(self.path).data, {})
-        self.path.write_text("[]")
-        self.assertEqual(w.History(self.path).data, {})
+        self.broken().mkdir()
+        with self.assertLogs(w.LOGGER, "WARNING") as logs:
+            h = w.History(self.path)
+        self.assertIn("cannot be set aside", logs.output[0])
+        h.add("nvme0", status())
+        h.save(NOW)
+        self.assertEqual(self.path.read_text(), "{")
 
     def test_entries_in_the_wrong_form_are_left_out(self) -> None:
         day = w.local_day(NOW)
@@ -177,11 +234,18 @@ class History(Fixture):
                                 "x": [1, 2],
                                 "3600": [1],
                                 "10800": ["a", 2],
+                                "14400": [float("nan"), 2],
+                                "18000": [1, float("inf")],
+                                "21600": [True, 2],
+                                "²": [1, 2],
+                                "99999999999999999999": [1, 2],
                             },
                             "days": {
                                 day: {"media_errors": 1, "bogus": 2, "unsafe_shutdowns": "3"},
                                 "never": {},
                                 "2026-01-02": 5,
+                                "2026-W01-1": {},
+                                "2026-01-03": {"media_errors": -1, "percent_used": 2**128},
                             },
                         },
                         "nvme1": {"hours": []},
@@ -193,9 +257,17 @@ class History(Fixture):
         with self.assertLogs(w.LOGGER, "WARNING") as logs:
             h = w.History(self.path)
         self.assertEqual(
-            h.data, {"nvme0": {"hours": {"7200": [40, 44]}, "days": {day: {"media_errors": 1}}}}
+            h.data,
+            {
+                "nvme0": {
+                    "hours": {"7200": [40, 44]},
+                    "days": {day: {"media_errors": 1}, "2026-01-03": {}},
+                }
+            },
         )
-        self.assertIn("Left out 7 entries", logs.output[0])
+        self.assertIn("17 entries not in the expected form", logs.output[0])
+        self.assertIn("It is kept as history.json.broken", logs.output[0])
+        self.assertIn('"bogus": 2', self.broken().read_text())
         # And it grows from there
         h.add("nvme0", status())
         h.add("nvme1", status("nvme1"))

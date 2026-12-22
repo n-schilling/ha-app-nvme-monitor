@@ -112,6 +112,8 @@ actions:
 - **The log says "Reading nvme0 failed, retrying every interval".** The drive did not answer. The app keeps trying; the log says when it works again. The web page shows the last values meanwhile.
 - **A drive is missing.** The log names each drive it skipped. Drives added while the app runs show up after a restart of the app.
 - **The entities are unavailable.** The app is stopped, a drive cannot be read, or the app lost its connection to the MQTT broker; the log tells which.
+- **The log says "/data/web/history.json is damaged".** The stored history of the web page was not whole, for example after a power cut. The page goes on with the entries that are still valid, and the damaged file is kept next to it as `history.json.broken` until another one replaces it. When it cannot be set aside, the log says so and the history is not saved.
+- **The log says "Cannot read /data/web/history.json".** The file is there, but the page may not or cannot read it. It is left as it is; the page shows the readings since the start and does not save them. Once the file is readable, restart the app.
 - **The web page says the monitor does not run.** The page gets no new readings; the app log tells why.
 
 ## Known limitations
