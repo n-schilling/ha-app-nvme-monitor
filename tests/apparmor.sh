@@ -41,6 +41,7 @@ failed=0
 cleanup() {
     for c in ${containers[@]+"${containers[@]}"}; do
         docker rm -f "${c}" > /dev/null 2>&1 || true
+        docker volume rm "${c}" > /dev/null 2>&1 || true
     done
     docker network rm "${net}" > /dev/null 2>&1 || true
     if ${apparmor}; then
@@ -62,11 +63,6 @@ printf 'Patriot M.2 P300 256GB\n' > "${work}/sysfs/nvme0/model"
 printf 'H240220a\n' > "${work}/sysfs/nvme0/firmware_rev"
 : > "${work}/nvme0"
 echo '{"interval": 30, "discovery_prefix": "homeassistant", "log_level": "info"}' > "${work}/options.json"
-# A history cut short, next to one set aside before
-mkdir "${work}/web"
-printf '{"drives": {"nvme0": {"hou' > "${work}/web/history.json"
-echo older > "${work}/web/history.json.broken"
-chmod 644 "${work}/web/"*
 
 # The Supervisor's ingress proxy has a fixed address: a network around it
 # Fixed addresses in 172.30.32.0/24, the others from the upper half. Another
@@ -88,14 +84,18 @@ start_app() {
     local -a security=()
     [[ -n "${2:-}" ]] && security=(--security-opt "apparmor=$2")
     containers+=("$1")
-    docker create --name "$1" --network "${net}" --ip "${APP_IP}" --hostname a0d7b954-nvme-monitor \
-        --cap-add SYS_ADMIN ${security[@]+"${security[@]}"} -v /data \
+    # The page's folder as after an earlier start, with a history cut short
+    # next to one set aside before; the two files belong to root
+    docker run --rm --network none -v "$1:/data" --entrypoint bash "${image}" -c '
+        install -d -o nvmeweb -g nvmeweb -m 700 /data/web
+        printf "{\"drives\": {\"nvme0\": {\"hou" > /data/web/history.json
+        echo older > /data/web/history.json.broken'
+    docker run -d --name "$1" --network "${net}" --ip "${APP_IP}" --hostname a0d7b954-nvme-monitor \
+        --cap-add SYS_ADMIN ${security[@]+"${security[@]}"} -v "$1:/data" \
         -e SUPERVISOR_TOKEN=test -e NVME_SYSFS="${SHARE}/sysfs" -e FIXTURES="${SHARE}/fixtures" \
         -e SMART_LOG="${SHARE}/fixtures/smart-log.json" \
         -v "${here}/stubs/nvme:/usr/local/bin/nvme:ro" -v "${here}/fixtures:${SHARE}/fixtures:ro" \
         -v "${work}/sysfs:${SHARE}/sysfs:ro" -v "${work}/nvme0:/dev/nvme0" "${image}" > /dev/null
-    docker cp -q "${work}/web" "$1:/data/"
-    docker start "$1" > /dev/null
 }
 # A file of the app's /data, read from outside, so not under the profile
 data_file() { docker cp "${net}-app:/data/$1" - 2> /dev/null | tar -xO 2> /dev/null || true; }
