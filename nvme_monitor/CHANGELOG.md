@@ -2,6 +2,12 @@
 
 All notable changes to this app are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the app uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- The example automation in the documentation clears its notification once the drive is fine again, keeps it while the sensor is unavailable, and catches up at the start of Home Assistant
+
 ## [3.6.2] - 2026-12-22
 
 ### Fixed

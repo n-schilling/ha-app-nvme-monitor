@@ -85,23 +85,43 @@ stateDiagram-v2
 
 ## Example automations
 
-Notify when a drive needs attention, with the reasons:
+Notify when a drive needs attention, with the reasons, and clear the message once it is over:
 
 ```yaml
+alias: NVMe drive problem
 triggers:
   - trigger: state
     entity_id: binary_sensor.nvme_monitor_health_problem
-    from: "off"
-    to: "on"
+    to:
+      - "on"
+      - "off"
+  - trigger: homeassistant
+    event: start
 actions:
-  - action: notify.notify
-    data:
-      message: >-
-        NVMe drive needs attention:
-        {{ state_attr('binary_sensor.nvme_monitor_health_problem', 'reasons') | join(', ') }}
+  - choose:
+      - conditions:
+          - condition: state
+            entity_id: binary_sensor.nvme_monitor_health_problem
+            state: "on"
+        sequence:
+          - action: persistent_notification.create
+            data:
+              notification_id: nvme_monitor_problem
+              title: NVMe Monitor
+              message: >-
+                The drive needs attention:
+                {{ state_attr('binary_sensor.nvme_monitor_health_problem', 'reasons') | join(', ') }}
+      - conditions:
+          - condition: state
+            entity_id: binary_sensor.nvme_monitor_health_problem
+            state: "off"
+        sequence:
+          - action: persistent_notification.dismiss
+            data:
+              notification_id: nvme_monitor_problem
 ```
 
-`from: "off"` keeps a return from unavailable, for example after a restart, from notifying again. The sensor of the first drive is `binary_sensor.nvme_monitor_health_problem`, those of further drives `binary_sensor.nvme_monitor_nvme1_health_problem` to `binary_sensor.nvme_monitor_nvme3_health_problem`; adjust the IDs if you renamed an entity.
+Unavailable clears nothing, because nobody knows then whether the problem is over. The sensor of the first drive is `binary_sensor.nvme_monitor_health_problem`, those of further drives `binary_sensor.nvme_monitor_nvme1_health_problem` to `binary_sensor.nvme_monitor_nvme3_health_problem`; adjust the IDs if you renamed an entity, and give each drive a `notification_id` of its own.
 
 ## Troubleshooting
 
