@@ -7,6 +7,7 @@ All notable changes to this app are documented here. The format follows [Keep a 
 ### Changed
 
 - The example automation in the documentation clears its notification once the drive is fine again, keeps it while the sensor is unavailable, and catches up at the start of Home Assistant
+- Built on `home-assistant/base-debian:trixie-2026.12.0` (was trixie-2026.11.1)
 
 ## [3.6.2] - 2026-12-22
 
